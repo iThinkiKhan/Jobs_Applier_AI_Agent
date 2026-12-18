@@ -1,3 +1,15 @@
+# AIHawk · Local inference and Discord approvals
+
+This fork runs AIHawk with a local model, discovers municipal IT openings, and lets you approve individual applications from a private Discord channel.
+
+- **Local inference.** Use a local OpenAI-compatible endpoint to score jobs against three résumés and choose the best fit. The supplied preset uses Qwen for scoring and GLM for optional review. The local workflow needs no paid model API.
+- **Municipal discovery.** Configure GovernmentJobs, Illinois Municipal League, and Frontline/AppliTrack sources. The combined report distinguishes employer-verified vacancies from unverified leads, shows the recommended résumé, and flags unknown pay for review.
+- **Discord approvals.** Send `search` to start a search and `queue` to see pending jobs. Reply `apply` or `skip` directly to a job card. The bot accepts commands from its owner in the configured channel. In live mode an approval starts the application without a second confirmation. Dry-run mode is the default. The application queue records outcomes and pauses for sign-in, CAPTCHA, legal attestations, or answers that need your input.
+
+[Set up local inference, municipal sources, and Discord](docs/local-inference.md)
+
+## Upstream AIHawk
+
 <div align="center">
 <picture>
   <source media="(max-width: 374px) and (prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/feder-cr/Jobs_Applier_AI_Agent/main/assets/banner-small-dark.gif">
@@ -39,7 +51,7 @@ Give it your resume. The job search finds the postings that fit, you pick, and i
 
 ---
 
-## Install
+## Install the upstream workflow
 
 **What you need:** an OrcaRouter key ([free sign-up](https://www.orcarouter.ai/ref/ref_accd17afb78fc95ac4d7); add about $5 there, and each application costs a few cents). It pays the AI that reads your resume and fills the forms.
 
