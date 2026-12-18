@@ -24,7 +24,7 @@ from aihawk.plugins import PluginError
 @click.option("--compare-resume", multiple=True, type=click.Path(exists=True, dir_okay=False, path_type=Path), help="Score a résumé for the combined report. Repeat for each résumé.")
 @click.option("--from-results", type=click.Path(exists=True, dir_okay=False, path_type=Path), help="Consolidate an existing comparison's results.json without rescoring.")
 @click.option("--report", type=click.Path(dir_okay=False, path_type=Path), help="Write a combined Markdown report.")
-@click.option("--validate-applications", is_flag=True, help="Dry run the Micro browser engine against a synthetic local form.")
+@click.option("--validate-applications", is_flag=True, help="Dry run the browser engine with local inference against a synthetic local form.")
 @click.option("--job-search", is_flag=True, help="Run the broad U.S. search with the three approved résumés and send configured Discord alerts.")
 @click.option("--configure-discord", is_flag=True, help="Save an incoming Discord webhook using a hidden terminal prompt.")
 @click.option("--configure-discord-bot", "configure_bot", is_flag=True, help="Save a Discord bot token using a hidden terminal prompt.")
@@ -87,12 +87,12 @@ def main(resume: Path | None, workspace: Path | None, local: bool, compare_resum
         try:
             asyncio.run(dry_browser())
         except TimeoutError as error:
-            raise ConfigError('The Micro browser dry run timed out.') from error
+            raise ConfigError('The local browser dry run timed out.') from error
         except APIConnectionError as error:
-            raise ConfigError('The browser dry run could not reach Micro.') from error
+            raise ConfigError('The browser dry run could not reach the local inference endpoint.') from error
         except APIStatusError as error:
-            raise ConfigError(f'Micro returned HTTP {error.status_code} during the browser dry run. Check the model and tool-calling configuration.') from error
-        click.echo('Micro browser dry run passed. The synthetic form received no submission.')
+            raise ConfigError(f'The local inference endpoint returned HTTP {error.status_code} during the browser dry run. Check the model and tool-calling configuration.') from error
+        click.echo('Local browser dry run passed. The synthetic form received no submission.')
         return
     if report or compare_resume or from_results:
         if not report or resume or bool(compare_resume) == bool(from_results):

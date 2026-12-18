@@ -67,7 +67,7 @@ def _match(row: Recommendation, area: Filters) -> dict[str, object]:
 
 async def run_search(workspace: Path, destination: Path | None, progress: Log) -> Path:
     if not load_config(workspace).local_base_url:
-        raise ConfigError('Configure the local Micro inference endpoint before starting the broad search.')
+        raise ConfigError('Configure the local inference endpoint before starting the broad search.')
     candidate = await asyncio.to_thread(load_candidate, workspace)
     session = Session(workspace)
     try:
@@ -125,10 +125,10 @@ async def run_search(workspace: Path, destination: Path | None, progress: Log) -
             if len(ratings) == len(candidate.resumes):
                 results.extend(ratings)
             else:
-                notes.append(f'Micro could not finish scoring {job.title} at {job.company} across all three résumés.')
+                notes.append(f'The local model could not finish scoring {job.title} at {job.company} across all three résumés.')
             progress(f'Scoring · {index}/{len(chosen)} postings')
         if chosen and not results:
-            raise ConfigError('Micro did not finish any three-résumé comparisons. Check its model and run the search again.')
+            raise ConfigError('The local model did not finish any three-résumé comparisons. Check its model and run the search again.')
 
         rows = consolidate(results, session.applied, minimum_pay, session.discovery)
         observed = await asyncio.to_thread(verify_workday, rows, session.discovery)

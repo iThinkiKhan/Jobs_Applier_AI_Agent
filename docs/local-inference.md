@@ -1,14 +1,14 @@
-# Municipal IT search on Micro
+# Local inference, municipal search, and Discord approvals
 
-Run AIHawk on a Linux host that can reach Micro’s llama.cpp router. The preset uses `Qwen3.6-35B-A3B-Q4_K_M` to read the résumé and rank jobs. Press `v` on a result to get a review from `GLM-4.7-Flash-Q4_K_M`, covering relevant résumé experience, requirements to check, and pay stated in the posting. The review appears alongside the original posting. The ranking continues to use Qwen’s score.
+Run AIHawk on a Linux host that can reach your local llama.cpp inference server. The preset uses `Qwen3.6-35B-A3B-Q4_K_M` to read the résumé and rank jobs. Press `v` on a result to get a review from `GLM-4.7-Flash-Q4_K_M`, covering relevant résumé experience, requirements to check, and pay stated in the posting. The review appears alongside the original posting. The ranking continues to use Qwen’s score.
 
 ## Launch on Linux
 
 Place this checkout on the Linux host, with Python 3.11 or newer and the `venv` module. The launcher installs the checkout into its own Python environment and creates `.aihawk/micro/aihawk.yaml` on the first run. The résumé path is on the Linux host.
 
 ```sh
-sh run-micro.sh --setup-only
-sh run-micro.sh /path/to/MunicipalResume.pdf
+sh run-local-inference.sh --setup-only
+sh run-local-inference.sh /path/to/MunicipalResume.pdf
 ```
 
 Omit the résumé argument on later launches to use the imported copy. Press `i` to read a posting and `c` on its details screen to copy the link. The link appears as text as well, for terminals that handle clipboard copying differently. Open the listing to apply manually.
@@ -22,7 +22,7 @@ The initial sync can take several minutes. The search looks from Wood Dale throu
 Run one comparison on AI-Core using the same public feed, local models, and workspace settings as the terminal search. Qwen scores each résumé individually. The Markdown report shows one row per posting, the highest fit score, and the résumé that earned it. Ties use the order of résumé arguments. Scores below 3/5 are hidden. Unknown pay is marked for manual review.
 
 ```sh
-sh run-micro.sh --report "$HOME/municipal-report.md" \
+sh run-local-inference.sh --report "$HOME/municipal-report.md" \
   --compare-resume /path/to/MunicipalResume.pdf \
   --compare-resume /path/to/SecResume.pdf \
   --compare-resume /path/to/SysadminResume.pdf
@@ -32,17 +32,17 @@ Use `--from-results /path/to/results.json` instead of the résumé arguments to 
 
 ## On-demand U.S. search and Discord alerts
 
-The built-in Discord bot is optional. Configure its channel webhook first, then run `sh run-micro.sh --configure-discord-bot` to store the bot token and `sh run-micro.sh --discord-bot` to listen. The bot accepts commands from the application owner in the webhook's channel. Send `help` there to see the available commands.
+The built-in Discord bot is optional. Configure its channel webhook first, then run `sh run-local-inference.sh --configure-discord-bot` to store the bot token and `sh run-local-inference.sh --discord-bot` to listen. The bot accepts commands from the application owner in the webhook's channel. Send `help` there to see the available commands.
 
-Run `sh run-job-search.sh` on AI-Core, or open **Start AIHawk job search on AI-Core.cmd** from your Windows Jobs folder if you have created a shortcut. The Windows launcher reads `AIHAWK_SSH_TARGET` from your environment. The search uses the three approved résumés in `candidate-profile.yaml` and the existing Micro endpoint. It scores up to 30 postings per run after screening the U.S. feed and configured public boards for early- and mid-career roles. Titles explicitly marked Senior or Sr. are skipped. The report shows scores of 3/5 or higher, a résumé recommendation, vacancy verification, and pay to review. The launcher saves the latest report in `.aihawk/reports/latest-us-it-search.md` on AI-Core. **View latest AIHawk search on AI-Core.cmd** fetches it without starting a search.
+Run `sh run-job-search.sh` on the Linux host. From Windows, set `AIHAWK_SSH_TARGET` to your SSH user and host, then run `run-job-search-on-ai-core.ps1`. Pass `-Latest` to retrieve the current report. The search uses the three approved résumés in `candidate-profile.yaml` and the configured local inference endpoint. It scores up to 30 postings per run after screening the U.S. feed and configured public boards for early- and mid-career roles. Titles explicitly marked Senior or Sr. are skipped. The report shows scores of 3/5 or higher, a résumé recommendation, vacancy verification, and pay to review. The launcher saves it in `.aihawk/reports/latest-us-it-search.md` on the Linux host.
 
-For alerts, create an incoming webhook in your chosen Discord text channel. Open **Configure AIHawk Discord alerts on AI-Core.cmd** or run `sh run-micro.sh --configure-discord` on AI-Core. Paste the webhook URL at the hidden prompt. Searches will send new 5/5 results, including the pay and vacancy status, with one alert per posting per webhook. Discord receives public posting details only. The report is saved before alerts are sent. If Discord explicitly rejects a batch, a later search can retry it. Delivery that times out or returns a server error is recorded as uncertain to prevent duplicates. [Discord webhook setup](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks)
+For alerts, create an incoming webhook in your chosen Discord text channel. Run `sh run-local-inference.sh --configure-discord` on the Linux host. Paste the webhook URL at the hidden prompt. In webhook-only mode, searches send new 5/5 results, including pay and vacancy status, with one alert per posting per webhook. Discord receives public posting details only. The report is saved before alerts are sent. If Discord explicitly rejects a batch, a later search can retry it. Delivery that times out or returns a server error is recorded as uncertain to prevent duplicates. [Discord webhook setup](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks)
 
-To start a search from Discord, connect the existing Hermes gateway to the private channel with its Discord bot token and restrict use to your Discord user ID. A Hermes quick command named `job-search` can run `sh ~/aihawk-micro/run-job-search.sh --background` on AI-Core. If Hermes runs on Micro, invoke the same fixed command through an SSH key restricted to that command on AI-Core. The background command holds a search lock and writes `.aihawk/reports/latest-search.log` on AI-Core. The incoming webhook is configured separately on AI-Core. [Hermes Discord setup](https://hermesagent.com/docs/user-guide/messaging/discord) · [Hermes quick commands](https://hermesagent.com/docs/user-guide/cli#quick-commands)
+To start a search from Discord, connect the existing Hermes gateway to the private channel with its Discord bot token and restrict use to your Discord user ID. A Hermes quick command named `job-search` can run `sh ~/AIHawk/run-job-search.sh --background` on AI-Core. If Hermes runs on another host, invoke the same fixed command through an SSH key restricted to that command on AI-Core. The background command holds a search lock and writes `.aihawk/reports/latest-search.log` on AI-Core. The incoming webhook is configured separately on AI-Core. [Hermes Discord setup](https://hermesagent.com/docs/user-guide/messaging/discord) · [Hermes quick commands](https://hermesagent.com/docs/user-guide/cli#quick-commands)
 
 ## Applied jobs and municipal sources
 
-Edit `applied-jobs.yaml` in the Micro workspace. Put an employer under `employers` to hide its openings and a specific posting URL under `jobs` to hide that requisition. The example list is empty. The launcher copies the initial file once. All three résumé comparisons use the same list. The municipal preset also filters internship, seasonal, and explicitly temporary or fixed-term postings.
+Edit `applied-jobs.yaml` in the local workspace. Put an employer under `employers` to hide its openings and a specific posting URL under `jobs` to hide that requisition. The example list is empty. The launcher copies the initial file once. All three résumé comparisons use the same list. The municipal preset also filters internship, seasonal, and explicitly temporary or fixed-term postings.
 
 `municipal-sources.yaml` is the short list of public boards to read. GovernmentJobs uses public search results and `JobPosting` JSON-LD from individual listings. Frontline uses the district’s public posting response and reads its HTML fragments as data. IML uses its public classifieds and posts results as leads. The connectors use bounded HTTP requests, with no browser or credentials. The U-46 board is scoped to Information Services. When upgrading a workspace with `IT Specialist` among its title filters, the launcher also adds `Technology Specialist` and `Technical Support Services` to cover district job titles. Add a district by supplying its public Frontline `Output.asp` URL, employer name, and city. [U-46 careers](https://www.u-46.org/page/careers) · [GovernmentJobs](https://www.governmentjobs.com/jobs) · [Illinois Municipal League classifieds](https://www.iml.org/classifieds)
 
@@ -50,23 +50,23 @@ Edit `applied-jobs.yaml` in the Micro workspace. Put an employer under `employer
 
 ## Model settings
 
-The [Micro model preset](../examples/micro-models.yaml) uses `http://127.0.0.1:8080/v1`. Set the base URL to the private address of your inference server when it runs on another host. To update a workspace, edit `.aihawk/micro/aihawk.yaml` and restart the app. `model` is the primary model. `quick_model` and `decision_model` default to that ID. Clear `review_model` to turn off on-demand review. If the server uses authentication, set `AIHAWK_LOCAL_API_KEY` in the shell launching AIHawk.
+The [local model preset](../examples/micro-models.yaml) uses `http://127.0.0.1:8080/v1`. Set the base URL to the private address of your inference server when it runs on another host. To update a workspace, edit `.aihawk/micro/aihawk.yaml` and restart the app. `model` is the primary model. `quick_model` and `decision_model` default to that ID. Clear `review_model` to turn off on-demand review. If the server uses authentication, set `AIHAWK_LOCAL_API_KEY` in the shell launching AIHawk.
 
-The endpoint needs to accept JSON-schema responses on `/v1/chat/completions`. The Micro preset disables thinking for these structured requests and caps their output. The client accepts numeric loopback or private LAN addresses. It sends the résumé and job-scoring prompts to the configured model server. Local mode skips analytics and commercial account checks.
+The endpoint needs to accept JSON-schema responses on `/v1/chat/completions`. The local inference preset disables thinking for these structured requests and caps their output. The client accepts numeric loopback or private LAN addresses. It sends the résumé and job-scoring prompts to the configured model server. Local mode skips analytics and commercial account checks.
 
 ## Application approval queue
 
 The queue uses AIHawk’s upstream Playwright/MCP form engine and the same workspace database as the search. Press **A** on a result to place it in the queue, or **P** to reopen the queue. Approve or reject an individual row with **A** or **R** inside the queue. Approval authorizes submission when the workspace is in live mode. **X** processes approved jobs one at a time. **O** opens the selected posting for exceptional questions. **S** on the main screen opens application history.
 
-Review `candidate-profile.yaml` in the Micro workspace. Set the paths of your three résumé files and supply only verified facts and application answers. Set `verified: true` after review. Qwen compares all three résumés on each application and picks the highest fit. Ties use the order in that file. Cover letters include the job title, employer, and relevant verified statements from the profile. Supplemental answers use exact profile values or verified statements. Keep credentials, identity numbers, medical information and legal answers out of the profile.
+Review `candidate-profile.yaml` in the local workspace. Set the paths of your three résumé files and supply only verified facts and application answers. Set `verified: true` after review. Qwen compares all three résumés on each application and picks the highest fit. Ties use the order in that file. Cover letters include the job title, employer, and relevant verified statements from the profile. Supplemental answers use exact profile values or verified statements. Keep credentials, identity numbers, medical information and legal answers out of the profile.
 
-Run the browser validation on the Linux host that will run AIHawk. It opens a synthetic form, uses Micro and the upstream browser engine to fill it, and checks that it reached the submit control without a submission. The host needs the upstream browser and either a desktop session or a temporary display. The llama.cpp endpoint needs OpenAI-compatible tool calling in addition to structured responses. [llama.cpp function-calling documentation](https://github.com/ggml-org/llama.cpp/blob/master/docs/function-calling.md)
+Run the browser validation on the Linux host that will run AIHawk. It opens a synthetic form, uses the local model and the upstream browser engine to fill it, and checks that it reached the submit control without a submission. The host needs the upstream browser and either a desktop session or a temporary display. The llama.cpp endpoint needs OpenAI-compatible tool calling in addition to structured responses. [llama.cpp function-calling documentation](https://github.com/ggml-org/llama.cpp/blob/master/docs/function-calling.md)
 
 ```sh
-sh run-micro.sh --validate-applications
+sh run-local-inference.sh --validate-applications
 ```
 
-On AI-Core over SSH, use `xvfb-run -a sh run-micro.sh --validate-applications` for validation and `xvfb-run -a sh run-micro.sh` for the terminal interface with browser support. `xvfb-run` provides a temporary display for the upstream browser. AIHawk still uses the existing workspace and Micro for inference.
+On AI-Core over SSH, use `xvfb-run -a sh run-local-inference.sh --validate-applications` for validation and `xvfb-run -a sh run-local-inference.sh` for the terminal interface with browser support. `xvfb-run` provides a temporary display for the upstream browser. AIHawk still uses the existing workspace and the configured local model for inference.
 
 `local_application_mode` defaults to `dry-run`. A dry run against a real portal reads the form and prepares answers without typing candidate data, uploading a résumé, or clicking Submit. To allow submissions for explicitly approved jobs, set `local_application_mode: live` in `aihawk.yaml` after the synthetic validation passes for that endpoint and model, then restart AIHawk. The `AIHAWK_DRY_RUN` environment setting forces dry-run behavior. The app processes approved rows only when you start the queue.
 

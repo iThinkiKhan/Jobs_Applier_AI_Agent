@@ -59,7 +59,7 @@ async def _best_resume(session: Session, candidate: Candidate, job: Job) -> tupl
     except Exception as error:
         if not not_answering(error):
             raise
-        raise ConfigError('Micro did not compare the three résumés. Retry when it is available.') from error
+        raise ConfigError('The local model did not compare the three résumés. Retry when it is available.') from error
     return next(row for row in candidate.resumes if row[0] == picked)
 
 
@@ -84,7 +84,7 @@ async def run_approved(session: Session, say: Callable[[str], None], only: str =
         raise ConfigError('Use the local AIHawk workspace to process this queue.')
     live = session.config.local_application_mode == 'live' and not dry_run()
     if live and session.store.state(VALIDATION) != _validation_key(session):
-        raise ConfigError('Run --validate-applications on this workspace and Micro model before enabling live submissions.')
+        raise ConfigError('Run --validate-applications on this workspace and local model before enabling live submissions.')
     entries = [row for row in session.store.queued() if row.state == 'approved' or (live and row.state == 'dry_run')]
     if only:
         entries = [row for row in entries if row.key == only]
@@ -121,7 +121,7 @@ async def _process(session: Session, entry: Queued, claim: str, candidate: Candi
     except ConfigError as error:
         note = str(error)
     except Exception as error:  # noqa: BLE001  One unavailable portal or endpoint must leave the rest of the queue runnable.
-        note = f'The application stopped with {type(error).__name__}. Check the employer form or Micro before retrying.'
+        note = f'The application stopped with {type(error).__name__}. Check the employer form or the local inference endpoint before retrying.'
     finally:
         state = session.store.queue_finish(entry, claim, state, note, label, proof)
         say(f'{entry.item.job.company} · {state.replace("_", " ")} · {note}')
@@ -159,9 +159,9 @@ async def _attempt(session: Session, entry: Queued, claim: str, candidate: Candi
 
 
 async def validate_applications(session: Session) -> None:
-    """Exercise the actual Micro, tool-call, MCP and Firefox path against a synthetic form."""
+    """Exercise the actual local model, tool-call, MCP and Firefox path against a synthetic form."""
     if not session.config.local_base_url:
-        raise ConfigError('Validation requires the Micro endpoint in the local workspace.')
+        raise ConfigError('Validation requires a local inference endpoint in the local workspace.')
     session.store.set_state(VALIDATION, '')
     received: list[str] = []
 
@@ -195,7 +195,7 @@ async def validate_applications(session: Session) -> None:
                 result = await apply_to_job(session.client, session.config.model, job, '', '{"full_name":"Jordan Example"}', cv,
                                             Path(directory), Path(directory) / 'browser-profile', local=policy)
             if received or result.reason != DRY_RUN:
-                raise ConfigError(f'Micro browser dry run did not pass. {result.summary}')
+                raise ConfigError(f'Local browser dry run did not pass. {result.summary}')
             session.store.set_state(VALIDATION, _validation_key(session))
         finally:
             await asyncio.to_thread(server.shutdown)

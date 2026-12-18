@@ -237,7 +237,7 @@ async def _score_resume(primary: Session, resume: Path, folder: Path, settings: 
             except NotAnswering:
                 retries += 1
                 if retries == 3:
-                    raise ConfigError("Micro did not finish scoring the eligible postings") from None
+                    raise ConfigError("The local model did not finish scoring the eligible postings") from None
                 await asyncio.sleep(5 * retries)
             progress(f"{resume.name} · {len(session.ranked())}/{eligible} scored")
         return [Result(resume.name, item.job.title, item.job.company, item.job.location, item.job.url, item.score,

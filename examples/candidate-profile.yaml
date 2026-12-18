@@ -1,6 +1,6 @@
 verified: false
 
-# Paths are relative to the Micro workspace. Absolute paths also work.
+# Paths are relative to the local workspace. Absolute paths also work.
 resumes:
   Municipal: MunicipalResume.pdf
   Security: SecResume.pdf
