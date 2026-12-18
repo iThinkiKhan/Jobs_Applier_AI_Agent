@@ -60,6 +60,7 @@ class Library:
         # The days a search looks back: only the chunks holding postings that new are downloaded, all of them before a
         # search runs. None: every chunk. The owner's decision of 2026-11-09, with 15 days by default.
         self.days: int | None = None
+        self.query_limits: dict[str, str] = {}
         # Set when AIHawk closes: a download in its thread stops at its next part, instead of going on for minutes after the
         # screen is gone.
         self.stopping = threading.Event()
@@ -142,7 +143,7 @@ class Library:
 
     def descriptions(self, urls: list[str]) -> list[str]:
         """The descriptions of these postings, in order; empty where there is none, or the posting is not here."""
-        connection = duckdb.connect()
+        connection = duckdb.connect(config=self.query_limits)
         try:
             if not urls or not self.view(connection):
                 return [""] * len(urls)
@@ -231,7 +232,7 @@ class Library:
         if len(deltas) <= DELTAS_APART:
             return
         merged = deltas[-1].with_suffix(".merging")
-        connection = duckdb.connect()
+        connection = duckdb.connect(config=self.query_limits)
         try:
             connection.execute(f"""
                 COPY (

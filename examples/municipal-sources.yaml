@@ -1,0 +1,12 @@
+- connector: governmentjobs
+  url: https://www.governmentjobs.com/jobs?keyword=information+technology&location=Illinois
+- connector: governmentjobs
+  url: https://www.governmentjobs.com/jobs?keyword=systems+administrator&location=Illinois
+- connector: governmentjobs
+  url: https://www.governmentjobs.com/jobs?keyword=network+administrator&location=Illinois
+- connector: iml
+  url: https://www.iml.org/cms/classifieds.cfm?job=all
+- connector: frontline
+  url: https://www.applitrack.com/u46/onlineapp/jobpostings/Output.asp?Category=Information+Services
+  employer: School District U-46
+  location: Elgin, IL

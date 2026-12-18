@@ -1,0 +1,23 @@
+verified: false
+
+# Paths are relative to the Micro workspace. Absolute paths also work.
+resumes:
+  Municipal: MunicipalResume.pdf
+  Security: SecResume.pdf
+  Systems administration: SysadminResume.pdf
+
+# Add only facts you have checked. Quote all values, including dates and numbers.
+answers:
+  full_name: ""
+  first_name: ""
+  last_name: ""
+  email: ""
+  phone: ""
+  city: ""
+  state: ""
+  postal_code: ""
+
+# Use descriptive keys and complete, factual sentences as values.
+employment: {}
+education: {}
+certifications: {}

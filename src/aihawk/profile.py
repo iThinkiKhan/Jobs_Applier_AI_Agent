@@ -195,12 +195,13 @@ FALLBACK_ERRORS = (BadRequestError, NotFoundError, InternalServerError)
 async def read_profile(client: AsyncOpenAI, config: Config, cv: str) -> dict[str, Any]:
     """What the search needs from the resume: asked of the quick model, and of the forms model when the quick one's route
     refuses or does not answer. A refused key or an empty account is not that: it fails the same way on any model."""
+    options = {"max_tokens": 2048, "disable_thinking": config.local_disable_thinking} if config.local_base_url else {}
     try:
-        return await structured(client, config.quick_model, PROFILE_SYSTEM, cv, "search_profile", PROFILE_SCHEMA)
+        return await structured(client, config.quick_model, PROFILE_SYSTEM, cv, "search_profile", PROFILE_SCHEMA, **options)
     except FALLBACK_ERRORS:
         if config.model == config.quick_model:
             raise
-        return await structured(client, config.model, PROFILE_SYSTEM, cv, "search_profile", PROFILE_SCHEMA)
+        return await structured(client, config.model, PROFILE_SYSTEM, cv, "search_profile", PROFILE_SCHEMA, **options)
 
 
 async def install_resume(client: AsyncOpenAI, config: Config, path: Path, store: Store) -> dict[str, Any]:
@@ -229,7 +230,14 @@ async def install_resume(client: AsyncOpenAI, config: Config, path: Path, store:
         "countries": [code.strip().upper() for code in profile["countries"]],
         "plan": profile["plan"],
     }
-    settings.update({"goals": profile["goals"], "filters": filters})
+    if config.local_base_url:
+        configured = settings.get("filters") or {}
+        if configured.get("include"):
+            filters.update(include=configured["include"], plan=configured.get("plan"))
+        if configured.get("locations"):
+            filters.update(locations=configured["locations"], cities=configured.get("cities", []), countries=configured.get("countries", []))
+    goals = (settings.get("goals") if config.local_base_url else None) or profile["goals"]
+    settings.update({"goals": goals, "filters": filters})
     settings_path.write_text(yaml.safe_dump(settings, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
     store.add_answers({key: value for key, value in profile["answers"].items() if value.strip()}, source="cv")

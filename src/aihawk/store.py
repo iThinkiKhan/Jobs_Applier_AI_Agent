@@ -63,6 +63,18 @@ CREATE TABLE IF NOT EXISTS state (
 )
 """
 
+QUEUE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS application_queue (
+    key TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    resume TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    updated TEXT NOT NULL
+)
+"""
+
 ANSWERS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS answers (
     name TEXT PRIMARY KEY,
@@ -88,6 +100,8 @@ URL_IDS = 4
 RETRY_SET_ASIDE = 5
 # 6: the mailbox's state moves out of the answers, where the model read it on every form, into the store's own state.
 MAIL_STATE = 6
+# 7: GovernmentJobs and Frontline posting IDs are stable across their public link formats.
+MUNICIPAL_KEYS = 7
 # The jobs the person sees as tried, and what each status says in plain words.
 # The sign each tried job has in the list: sent, sent but not confirmed, not sent.
 SENT_MARKS = {"submitted": "✓", "unconfirmed": "?", "refused": "✗", "blocked": "✗", "failed": "✗"}
@@ -138,6 +152,16 @@ class Stored:
     note: str | None
 
 
+@dataclass(frozen=True)
+class Queued:
+    item: Stored
+    key: str
+    state: str
+    attempts: int
+    resume: str
+    note: str
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -182,6 +206,7 @@ class Store:
         self._db.execute(ANSWERS_SCHEMA)
         self._db.execute(ACCOUNTS_SCHEMA)
         self._db.execute(STATE_SCHEMA)
+        self._db.execute(QUEUE_SCHEMA)
         # A store from before the cost was kept gets the column; the rows keep their nulls.
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(jobs)")}
         if "cost" not in columns:
@@ -212,6 +237,12 @@ class Store:
             self._db.execute("INSERT OR IGNORE INTO state (name, value) SELECT name, value FROM answers WHERE name = ?", (MAIL_PROVIDER,))
             self._db.execute("DELETE FROM answers WHERE name = ?", (MAIL_PROVIDER,))
             self._db.execute(f"PRAGMA user_version = {MAIL_STATE}")
+            self._db.commit()
+        if self._db.execute("PRAGMA user_version").fetchone()[0] < MUNICIPAL_KEYS:
+            rows = self._db.execute("SELECT id, url FROM jobs WHERE url LIKE '%governmentjobs.com/%' OR url LIKE '%applitrack.com/%'").fetchall()
+            keys = posting_keys([row["url"] for row in rows])
+            self._db.executemany("UPDATE jobs SET key = ? WHERE id = ?", [(key, row["id"]) for row, key in zip(rows, keys, strict=True)])
+            self._db.execute(f"PRAGMA user_version = {MUNICIPAL_KEYS}")
             self._db.commit()
 
     def _by_address(self) -> None:
@@ -307,8 +338,81 @@ class Store:
         """Every job the person has not applied to is dropped, so a new search lists its own jobs and no others. A job that
         was tried stays, with how it went."""
         marks = ",".join("?" * len(SENT_WORDS))
-        self._db.execute(f"DELETE FROM jobs WHERE status NOT IN ({marks})", tuple(SENT_WORDS))
+        self._db.execute(f"DELETE FROM jobs WHERE status NOT IN ({marks}) AND id NOT IN (SELECT job_id FROM application_queue)", tuple(SENT_WORDS))
         self._db.commit()
+
+    def queue_add(self, item: Stored, *, resume: str = '') -> bool:
+        with self._db:
+            cursor = self._db.execute("""
+                INSERT OR IGNORE INTO application_queue (key, job_id, state, resume, updated)
+                SELECT key, id, 'pending', ?, ? FROM jobs AS candidate WHERE id = ? AND NOT EXISTS (
+                    SELECT 1 FROM jobs WHERE key = candidate.key AND status IN ('submitted', 'unconfirmed'))
+                """, (resume, _now(), item.job.id))
+            return cursor.rowcount == 1
+
+    def queued(self) -> list[Queued]:
+        with self._db:
+            self._db.execute("""
+                UPDATE application_queue SET state = 'paused', note = 'The prior run stopped before data entry. Review before retrying.', updated = ?
+                WHERE state = 'running' AND datetime(updated) < datetime('now', '-15 minutes')
+                """, (_now(),))
+        rows = self._db.execute("""
+            SELECT jobs.*, q.key AS queue_key, q.state AS queue_state, q.note AS queue_note, q.attempts, q.resume
+            FROM application_queue q JOIN jobs ON jobs.id = q.job_id ORDER BY q.rowid
+            """)
+        return [Queued(self._stored(row), row['queue_key'], row['queue_state'], row['attempts'], row['resume'], row['queue_note']) for row in rows]
+
+    def queue_decide(self, key: str, approve: bool) -> bool:
+        state = 'approved' if approve else 'rejected'
+        with self._db:
+            cursor = self._db.execute("""
+                UPDATE application_queue SET state = ?, updated = ? WHERE key = ?
+                AND (state IN ('pending', 'approved', 'rejected', 'dry_run') OR (state = 'paused' AND (attempts < 2 OR NOT ?)))
+                """, (state, _now(), key, approve))
+            return cursor.rowcount == 1
+
+    def queue_claim(self, key: str, *, live: bool) -> str:
+        claim = datetime.now(UTC).isoformat(timespec='microseconds')
+        with self._db:
+            cursor = self._db.execute("""
+                UPDATE application_queue SET state = 'running', attempts = attempts + ?, updated = ? WHERE key = ?
+                AND (state = 'approved' OR (? AND state = 'dry_run')) AND attempts < 2
+                AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.key = application_queue.key AND status IN ('submitted', 'unconfirmed'))
+                """, (int(live), claim, key, live))
+            return claim if cursor.rowcount == 1 else ''
+
+    def queue_arm(self, key: str, claim: str, resume: str = '') -> bool:
+        """Reserve this requisition before the first private field is written to the browser."""
+        with self._db:
+            cursor = self._db.execute("""
+                UPDATE application_queue SET state = 'armed', resume = ?, note = 'Data entry started. Check the employer before retrying.'
+                WHERE key = ? AND updated = ? AND state = 'running'
+                AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.key = application_queue.key AND status IN ('submitted', 'unconfirmed'))
+                """, (resume, key, claim))
+            if cursor.rowcount != 1:
+                return False
+            self._db.execute("""
+                UPDATE jobs SET status = 'unconfirmed', updated = ?, note = 'Application started. Check the employer before retrying.'
+                WHERE id = (SELECT job_id FROM application_queue WHERE key = ?)
+                """, (_now(), key))
+            return True
+
+    def queue_finish(self, entry: Queued, claim: str, state: str, note: str, resume: str = '', proof: Proof = Proof()) -> str:
+        now = _now()
+        with self._db:
+            self._db.execute('BEGIN IMMEDIATE')
+            row = self._db.execute("SELECT state FROM application_queue WHERE key = ? AND updated = ?", (entry.key, claim)).fetchone()
+            if row is None or row['state'] not in ('running', 'armed'):
+                return state
+            if row['state'] == 'armed':
+                state = 'submitted' if state == 'submitted' else 'unconfirmed'
+                self._db.execute("""
+                    UPDATE jobs SET status = ?, note = ?, updated = ?, sent_at = ?, final_url = ?, verdict = ?,
+                    verdict_evidence = ?, page_text = ?, screenshot = ? WHERE id = ?
+                    """, (state, note, now, proof.at or None, proof.url, proof.verdict, proof.evidence, proof.text, proof.screenshot, entry.item.job.id))
+            self._db.execute("UPDATE application_queue SET state = ?, note = ?, resume = ?, updated = ? WHERE key = ?",
+                             (state, note, resume, now, entry.key))
+        return state
 
     def all(self) -> list[Stored]:
         """What the person sees, the best first: the scored by the score and the title's fit together, then the rest by the title's fit."""
@@ -382,6 +486,12 @@ class Store:
             self._db.execute("DELETE FROM state WHERE name = ?", (name,))
         self._db.commit()
 
+    def claim_state(self, name: str) -> bool:
+        """Take a persistent claim that another search might already hold."""
+        with self._db:
+            cursor = self._db.execute("INSERT OR IGNORE INTO state (name, value) VALUES (?, 'claimed')", (name,))
+            return cursor.rowcount == 1
+
     def set_score(self, job_id: str, score: float) -> None:
         self._db.execute("UPDATE jobs SET status = 'scored', score = ?, updated = ? WHERE id = ?", (score, _now(), job_id))
         self._db.commit()
@@ -391,7 +501,14 @@ class Store:
         self._db.commit()
 
     def set_description(self, job_id: str, description: str) -> None:
-        self._db.execute("UPDATE jobs SET description = ?, updated = ? WHERE id = ?", (description, _now(), job_id))
+        self.set_descriptions([(job_id, description)])
+
+    def set_descriptions(self, descriptions: list[tuple[str, str]]) -> None:
+        now = _now()
+        self._db.executemany(
+            "UPDATE jobs SET description = ?, updated = ? WHERE id = ? AND description <> ?",
+            [(description, now, job_id, description) for job_id, description in descriptions],
+        )
         self._db.commit()
 
     def set_status(self, job_id: str, status: str, note: str = "", reason: str = "") -> None:

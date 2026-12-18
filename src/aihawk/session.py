@@ -9,6 +9,7 @@ import sys
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from datetime import date, timedelta
 from pathlib import Path
 
 from openai import AsyncOpenAI
@@ -16,15 +17,18 @@ from openai import AsyncOpenAI
 from aihawk import errors
 from aihawk.apply import MAILBOXES, NOTE, BrowserDidNotOpen, Outcome, apply_to_job, signed_in, site_of
 from aihawk.apply import sign_in as sign_in_browser
-from aihawk.config import DEFAULT_BASE_URL, KEY_ENV, Config, ConfigError, load_config
-from aihawk.database import load_manifest, search
+from aihawk.config import DEFAULT_BASE_URL, KEY_ENV, Config, ConfigError, Filters, load_config
+from aihawk.database import Job, load_manifest, posting_keys, search
 from aihawk.library import Library
 from aihawk.liveness import posting_is_closed
 from aihawk.llm import ACCOUNT_CAUSES, SPEND, Mark, cause, make_client, no_credit, not_answering, refused
+from aihawk.municipal import SOURCES_FILE, Discovery, Vacancy, discover, load_boards
+from aihawk.pay import posting_pay
 from aihawk.plugins import Plugin, always_plugins, load_plugins, plugin_for
 from aihawk.profile import CV_NAME_FILE, ensure_account_password, import_answers_file, install_resume, save_setting
 from aihawk.readiness import INSTRUCTIONS, browser_blockers
-from aihawk.scoring import NOT_JUDGED, NotAnswering, fits, question, score
+from aihawk.scoring import LOCAL_BATCH_SIZE, NOT_JUDGED, NotAnswering, fits, local_fits, question, review_fit, score
+from aihawk.search_rules import APPLIED_FILE, explicitly_short_term, in_area, load_applied, shuts_out
 from aihawk.store import MAIL_PROVIDER, SUBMITTED, Store, Stored, write_applied
 from aihawk.telemetry import Telemetry, vendor_of
 
@@ -43,20 +47,34 @@ CLOSED_WORDS = "This posting is closed: it was not opened."
 
 # OrcaRouter's balance page, under the API's address: {"success": true, "data": {"wallet_usd": …, "spendable_usd": …}}.
 BALANCE_PATH = "/tools/balance"
+LOCAL_SEARCH_ONLY = "This local workspace supports search and review. Open the employer's posting to apply."
 
 class Session:
-    def __init__(self, workspace: Path) -> None:
+    def __init__(self, workspace: Path, *, library_path: Path | None = None, policy_path: Path | None = None) -> None:
         self.workspace = workspace
         self.config = load_config(workspace)
+        # Where the person can work, kept by a search that widens its own filters; otherwise the settings say.
+        self.home: Filters | None = None
+        self.policy_path = policy_path or workspace
+        self.applied = load_applied(self.policy_path / APPLIED_FILE)
+        self.boards = load_boards(self.policy_path / SOURCES_FILE)
+        self.discovery = Discovery()
+        self._keys: dict[str, str] = {}
+        self._municipal: dict[str, Vacancy] = {}
         self.plugins: tuple[Plugin, ...] = load_plugins(workspace)
         self.store = Store(self.config.store_file)
-        self.telemetry = Telemetry(self.config.data_dir)
+        self.telemetry = Telemetry(self.config.data_dir, enabled=not self.config.local_base_url)
         import_answers_file(self.config, self.store)
-        ensure_account_password(self.store)
+        if not self.config.local_base_url:
+            ensure_account_password(self.store)
         self._client: AsyncOpenAI | None = None
+        self._local_inference = asyncio.Lock()
         # The job database on this computer, which a search reads and the chunks still coming add to.
-        self.library = Library(self.config.data_dir / "library")
+        self.library = Library(library_path or self.config.data_dir / "library")
         self.library.days = self.config.max_age_days
+        if self.config.local_base_url:
+            # The small host a local workspace runs on stops answering when a search takes all of its memory and processors.
+            self.library.query_limits = {"threads": "2", "memory_limit": "2GB"}
         errors.use(self.config.data_dir, self.config.api_key() or "")
         # How many jobs the whole database holds, once its manifest has been read.
         self.database_jobs = 0
@@ -72,6 +90,10 @@ class Session:
         if self.engine is not None and self.engine.poll() is None:
             self.engine.terminate()
         self.store.close()
+
+    async def close_inference(self) -> None:
+        if self._client is not None:
+            await self._client.close()
 
     @staticmethod
     def engine_here() -> bool:
@@ -92,7 +114,7 @@ class Session:
         download of the same engine ends by clearing the folder the first one is starting the browser from (the core removes the
         engine's folder and moves its own copy in, and on Windows it deletes what is not in use). The jobs finishing in the middle
         of the first application is how that happened on 2026-11-12. The application downloads it, so nothing is lost."""
-        if self.engine is not None or self.browsers or browser_blockers() or self.engine_here():
+        if self.config.local_base_url or self.engine is not None or self.browsers or browser_blockers() or self.engine_here():
             return
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         try:
@@ -153,13 +175,15 @@ class Session:
     async def wrong_key(self, error: BaseException) -> bool:
         """Whether a call's refusal (401) means the key is wrong: only when the model list refuses the same key too. A key the
         list takes and a call still refuses is an account problem, and asking for the key again would change nothing."""
-        return refused(error) and not await self.key_accepted(self.config.api_key() or "")
+        return not self.config.local_base_url and refused(error) and not await self.key_accepted(self.config.api_key() or "")
 
     async def credit_left(self, key: str) -> float | None:
         """The dollars this key can still spend at OrcaRouter, as its balance page says (`spendable_usd`: the account's credit,
         or the key's own limit when that is lower); None when that cannot be told: no connection, an answer of another shape, a
         refusal. Only a number says anything, and the check never blocks. Not the OpenAI-shaped billing page: for a key with no
         limit of its own, which is how OrcaRouter makes them, it says 100000000 dollars whatever the account holds."""
+        if self.config.local_base_url:
+            return None
         try:
             answer = await self.key_client(key).get(BALANCE_PATH, cast_to=dict)
         except Exception:  # noqa: BLE001  Not knowing is not a reason to stop anyone; the first call tells.
@@ -195,6 +219,8 @@ class Session:
 
     async def sign_in_mail(self, provider: str, wait: Callable[[], Awaitable[None]]) -> bool:
         """The mailbox open in the browser for the person to sign in, until `wait` returns; whether the inbox was reached."""
+        if self.config.local_base_url:
+            raise ConfigError(LOCAL_SEARCH_ONLY)
         url, _ = MAILBOXES[provider]
         self.browsers += 1
         try:
@@ -209,6 +235,12 @@ class Session:
         still missing, one by one. `arrived` is told after each that changes what a search finds, `progress` how many chunks
         are here of how many. Both are told on the loop, which alone touches the screen."""
         loop = asyncio.get_running_loop()
+        if self.boards:
+            cutoff = date.today() - timedelta(days=self.config.max_age_days)
+            result = await asyncio.to_thread(discover, self.boards, self.config.filters, cutoff)
+            self.use_discovery(result)
+            if result.vacancies:
+                arrived()
         # The days of this search, which may have changed in the settings since the last time.
         self.library.days = self.config.max_age_days
         manifest = await asyncio.to_thread(load_manifest, self.config.database)
@@ -224,29 +256,97 @@ class Session:
     async def find(self) -> int:
         """Bring the postings for this search, of those on this computer, into the store; how many are new."""
         jobs = await asyncio.to_thread(search, self.library, self.config.filters, self.config.max_age_days)
-        new = self.store.add_all(jobs)
-        self.telemetry.search(found=len(jobs), new=new)
+        self.applied = load_applied(self.policy_path / APPLIED_FILE)
+        self._remember_keys([job.url for job in jobs])
+        # Prefer the connector copy when it identifies the same posting, including the full text and pay from that board.
+        public = [job for job in jobs if self._keys[job.url] not in self._municipal]
+        candidates = [item.job for item in self.discovery.vacancies] + public
+        new = self.store.add_all(candidates)
+        if self.config.minimum_annual_pay or self.config.exclude_short_term or self._municipal:
+            descriptions = await asyncio.to_thread(self.library.descriptions, [job.url for job in public])
+            updates = [(job.id, text) for job, text in zip(public, descriptions, strict=True) if text]
+            if self._municipal:
+                existing = self.store.all()
+                self._remember_keys([item.job.url for item in existing])
+                updates.extend((item.job.id, entry.job.description) for item in existing
+                               if (entry := self._municipal.get(self._keys[item.job.url])) and entry.job.description)
+            self.store.set_descriptions(updates)
+        self.telemetry.search(found=len(candidates), new=new)
         return new
+
+    def _remember_keys(self, urls: list[str]) -> None:
+        missing = tuple(dict.fromkeys(url for url in urls if url not in self._keys))
+        self._keys.update(zip(missing, posting_keys(list(missing)), strict=True))
+
+    def use_discovery(self, result: Discovery) -> None:
+        self.discovery = result
+        self._remember_keys([item.job.url for item in result.vacancies])
+        self._municipal = {self._keys[item.job.url]: item for item in result.vacancies}
+
+    def vacancy(self, job: Job) -> Vacancy | None:
+        if not self._municipal:
+            return None
+        self._remember_keys([job.url])
+        return self._municipal.get(self._keys[job.url])
+
+    def pay_eligible(self, job: Job) -> bool:
+        floor = self.config.minimum_annual_pay
+        return not floor or not posting_pay(job.description).below(floor)
+
+    @property
+    def area(self) -> Filters:
+        return self.home or (self.config.filters if self.config.local_base_url else Filters())
+
+    def reachable(self, job: Job) -> bool:
+        """Near enough to work at, or remote and not closed to the person's region."""
+        return in_area(job.location, self.area) and not shuts_out(job, self.area)
+
+    def eligible(self, job: Job) -> bool:
+        if self.applied.keys:
+            self._remember_keys([job.url])
+        vacancy = self.vacancy(job)
+        current = vacancy.job if vacancy else job
+        key = self._keys.get(job.url, "")
+        return (not self.applied.excludes(job.company, key) and not self.applied.excludes(current.company, key)
+                and not (self.config.exclude_short_term and explicitly_short_term(current.title, current.description))
+                and self.reachable(current) and self.pay_eligible(current))
+
+    def pending(self) -> list[Stored]:
+        return [item for item in self.store.with_status("new") if self.eligible(item.job)]
+
+    def ranked(self) -> list[Stored]:
+        return [item for item in self.store.all() if item.score is not None and self.eligible(item.job)]
 
     async def read(self, log: Log) -> int:
         """Jev reads the next WIDE postings the search ranked best and scores each one by how sure it is that the job is in
         line with the candidate. A posting Jev gave no answer for is set aside, not asked again and again. A request that got
         no answer at all leaves its postings as they were and raises NotAnswering once the others are kept. Returns how many
         were scored."""
-        batch = self.store.with_status("new")[:WIDE]
+        local = bool(self.config.local_base_url)
+        batch = self.pending()[:LOCAL_BATCH_SIZE if local else WIDE]
         if not batch:
             return 0
         started = time.monotonic()
         # From this computer, by the posting's address: a job kept from an earlier build has its text there too.
-        texts = await asyncio.to_thread(self.library.descriptions, [item.job.url for item in batch])
-        for item, text in zip(batch, texts, strict=True):
-            self.store.set_description(item.job.id, text)
-        jobs = [replace(item.job, description=text) for item, text in zip(batch, texts, strict=True)]
+        missing = [item.job.url for item in batch if not item.job.description or not (self.config.minimum_annual_pay or self.config.exclude_short_term)]
+        texts = await asyncio.to_thread(self.library.descriptions, missing) if missing else []
+        by_url = dict(zip(missing, texts, strict=True))
+        jobs = [replace(item.job, description=by_url.get(item.job.url) or item.job.description) for item in batch]
+        self.store.set_descriptions([(job.id, job.description) for job in jobs])
+        jobs = [job for job in jobs if self.eligible(job)]
+        if not jobs:
+            return 0
         cv = self.config.cv.read_text(encoding="utf-8-sig")
         asked = question(self.config.goals, _places(self.config))
         reasons: list[str] = []
         try:
-            values = await fits(self.client, self.config.decision_model, cv, jobs, asked, reasons.append)
+            if local:
+                async with self._local_inference:
+                    values = await local_fits(
+                        self.client, self.config.decision_model, cv, jobs, asked, disable_thinking=self.config.local_disable_thinking,
+                    )
+            else:
+                values = await fits(self.client, self.config.decision_model, cv, jobs, asked, reasons.append)
         except Exception as error:
             # Only the client can fail here; a batch that fails is a failed verdict inside fits. A key it refuses is for the
             # screen; one it cannot reach is asked about again, not set aside.
@@ -267,6 +367,18 @@ class Session:
         if any(unjudged):
             raise NotAnswering
         return answered
+
+    async def review(self, item: Stored) -> tuple[tuple[str, str], ...]:
+        if not self.config.local_base_url or not self.config.review_model:
+            raise ConfigError("Set review_model in the local workspace settings to review a posting.")
+        if not item.job.description.strip():
+            raise ConfigError("The posting needs a description for the review model.")
+        cv = self.config.cv.read_text(encoding="utf-8-sig")
+        asked = question(self.config.goals, _places(self.config))
+        async with self._local_inference:
+            return await review_fit(
+                self.client, self.config.review_model, cv, item.job, asked, disable_thinking=self.config.local_disable_thinking,
+            )
 
     def resume_name(self) -> str:
         """The name of the file the person gave as their resume; empty when it was not kept."""
@@ -306,6 +418,8 @@ class Session:
 
     async def apply(self, item: Stored, log: Log, note: Callable[[str], None] | None = None) -> Outcome:
         """Fill and send one application, once. What the page said is kept with it, and applied.csv is written."""
+        if self.config.local_base_url:
+            raise ConfigError('Use the application approval queue in the local workspace.')
         if item.status in SUBMITTED:
             raise ConfigError(f"{item.job.company}: already sent, and not sent twice")
         # A plugin helps where there is one. Every posting is tried.
@@ -423,5 +537,7 @@ def _guidance(plugin: Plugin | None, everywhere: tuple[Plugin, ...]) -> str:
 
 def _places(config: Config) -> str:
     """The places a posting would name for this search: its cities, then its country, each one only when there is one."""
+    if config.local_base_url:
+        return ", ".join(config.filters.locations or config.filters.cities or config.filters.countries)
     parts = [" or ".join(config.filters.cities[:3]), (config.filters.locations or [""])[-1]]
     return ", ".join(part for part in parts if part)

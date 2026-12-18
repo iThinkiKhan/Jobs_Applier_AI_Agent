@@ -10,7 +10,7 @@ from collections import deque
 from pathlib import Path
 from typing import ClassVar
 
-from openai import RateLimitError
+from openai import APIStatusError, RateLimitError
 from rich.text import Text
 from textual import events, on, work
 from textual.app import App, ComposeResult
@@ -20,13 +20,30 @@ from textual.widgets import DataTable, Footer, Input, Static
 
 from aihawk import errors
 from aihawk.apply import MAILBOXES, Outcome, mail_provider, why_not_sent
-from aihawk.config import KEY_ENV, KEY_URL, ConfigError
+from aihawk.config import KEY_ENV, KEY_URL, LOCAL_KEY_ENV, ConfigError, dry_run
 from aihawk.database import DatabaseError
 from aihawk.library import LibraryError, Stopped
 from aihawk.llm import account_problem, error_name, explain, not_answering, refused
+from aihawk.pay import posting_pay
 from aihawk.readiness import browser_blockers
 from aihawk.scoring import NotAnswering
-from aihawk.screens import WIDE_ENOUGH, Choice, Confirm, JobDetails, Rows, Said, SendBatch, SentList, Settings, SignIn, StopSending, TextPrompt, clipped
+from aihawk.screens import (
+    WIDE_ENOUGH,
+    ApplicationQueue,
+    Choice,
+    Confirm,
+    JobDetails,
+    Rows,
+    Said,
+    SendBatch,
+    SentList,
+    Settings,
+    SignIn,
+    StopSending,
+    TextPrompt,
+    clipped,
+)
+from aihawk.search_rules import remote_limits
 from aihawk.session import Session
 from aihawk.store import OWN_ANSWERS, SENT_MARKS, SENT_WORDS, SUBMITTED, Stored
 
@@ -142,7 +159,9 @@ class AIHawk(App[None]):
         # Space and Enter both select: the table's own Enter comes as RowSelected, below. i reads the job.
         Binding("space", "toggle", "Select"),
         Binding("i", "details", "Details"),
+        Binding("v", "review", "Review"),
         Binding("a", "apply", "Apply"),
+        Binding("p", "approval_queue", "Queue"),
         Binding("s", "sent", "Sent"),
         Binding("o", "open_link", show=False),
         Binding("e", "settings", "Settings"),
@@ -217,7 +236,8 @@ class AIHawk(App[None]):
         self.show_key_needed(False)
         self.session.telemetry.started()
         # Said before the person spends an evening choosing jobs they cannot apply to from here.
-        self.browser_ready()
+        if not self.session.config.local_base_url:
+            self.browser_ready()
         self.start()
 
     def on_resize(self, event: events.Resize) -> None:
@@ -245,6 +265,12 @@ class AIHawk(App[None]):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         # While there is no resume the footer names r, the next step, in place of the keys that act on a list there is not:
         # the other r, the one that always works, is not listed. Both keep working.
+        if self.session.config.local_base_url and action == "add_key":
+            return False
+        if action == 'approval_queue':
+            return bool(self.session.config.local_base_url)
+        if action == "review":
+            return bool(self.session.config.review_model) and not self.session.needs_resume()
         if action == "give_resume":
             return self.session.needs_resume()
         if action == "add_key":
@@ -269,6 +295,16 @@ class AIHawk(App[None]):
         """Says what went wrong, in plain words, and `then`, the next step; for an account that must be mended first, `step` is
         what to press after. A key that the AI service refused, and its model list too, is forgotten when it came from the file,
         and asked for again; a key the list accepts is kept: the account is told."""
+        if self.session.config.local_base_url and isinstance(error, APIStatusError):
+            if error.status_code in (401, 403):
+                line = f"The local model server refused access. Check {LOCAL_KEY_ENV}."
+            else:
+                line = f"The local model server returned HTTP {error.status_code}. Check the model ID and JSON schema support."
+            self.say(f"{line}{then}")
+            return
+        if self.session.config.local_base_url and not_answering(error):
+            self.say(f"The local model server at {self.session.config.local_base_url} is not answering.{then}")
+            return
         if not await self.session.wrong_key(error):
             self.say(f"{errors.explained(error, step)}{then}")
             return
@@ -286,7 +322,8 @@ class AIHawk(App[None]):
         self.refresh_bindings()
         config = self.session.config
         wanted = config.filters.titles() or "no resume yet"
-        self.query_one("#heading", Static).update(" · ".join(part for part in ("AIHawk", wanted, self.places()) if part))
+        name = "AIHawk Local" if config.local_base_url else "AIHawk"
+        self.query_one("#heading", Static).update(" · ".join(part for part in (name, wanted, self.places()) if part))
 
     def places(self) -> str:
         """Where the search looks, for the heading: a city once under its variants (Milan, Milano) and the country after it."""
@@ -302,6 +339,8 @@ class AIHawk(App[None]):
         selected = item.job.id in self.selected
         mark = Text("●" if selected else SENT_MARKS.get(item.status, ""), style="bold " + ("green" if selected else MARK_COLOURS.get(item.status, "green")))
         score = f"{item.score:.1f}" if item.score is not None else "-"
+        if self.session.config.minimum_annual_pay and posting_pay(item.job.description).low is None:
+            score += "?"
         # Text, because a string cell is read as markup, and a posting's words are a source's: "[/x] Engineer" would stop the screen.
         words = (item.job.company, item.job.title, *([item.job.location] if self.with_location else []))
         return (mark, score, *(clipped(word, width) for word, width in zip(words, self.word_widths, strict=False)))
@@ -311,7 +350,7 @@ class AIHawk(App[None]):
         shows its sign, and nothing moves. The cursor stays on the job it was on."""
         table = self.query_one(DataTable)
         current = current or self.current_id()
-        items = self.session.store.all()
+        items = [item for item in self.session.store.all() if self.session.eligible(item.job)]
         by_id = {item.job.id: item for item in items}
         page = [by_id[job_id] for job_id in self.pages[self.page] if job_id in by_id] if self.pages else []
         table.clear()
@@ -332,7 +371,9 @@ class AIHawk(App[None]):
         total = self.session.database_jobs
         found = f"{total:,} job" + ("" if total == 1 else "s") if total else ""
         chosen = f"{len(self.selected)} selected" if self.selected else ""
-        self.query_one("#count", Static).update(" · ".join(part for part in (f"Page {self.page + 1}" if self.pages else "", found, chosen) if part))
+        pay = "? Pay unknown" if self.session.config.minimum_annual_pay and self.pages else ""
+        page = f"Page {self.page + 1}" if self.pages else ""
+        self.query_one("#count", Static).update(" · ".join(part for part in (page, found, chosen, pay) if part))
 
     def current_id(self) -> str | None:
         table = self.query_one(DataTable)
@@ -362,7 +403,7 @@ class AIHawk(App[None]):
             # The mail is asked about once each time AIHawk opens, until a mailbox is connected, so that the first code is read: one
             # left for later in an earlier run is asked about again. Left for later in this run, a site's code does not ask again
             # (mail_for_code); with a mailbox connected whose sign-in lapsed, it asks at the first application that stops for it.
-            if session.mail()[1] not in MAILBOXES and not self.mail_asked:
+            if not session.config.local_base_url and session.mail()[1] not in MAILBOXES and not self.mail_asked:
                 self.mail_asked = True
                 session.telemetry.step("mail_asked")
                 ready = await self.set_up_mail()
@@ -370,7 +411,7 @@ class AIHawk(App[None]):
                 self.mail_left = not ready
             # The jobs scored before, by an earlier search: the first pages, sorted as they are. While the jobs still come
             # there is the one page, the best so far, which each round of scoring makes again.
-            scored = [item.job.id for item in session.store.all() if item.score is not None]
+            scored = [item.job.id for item in session.ranked()]
             complete = session.library.complete()
             if complete:
                 self.pages = [scored[start : start + PAGE] for start in range(0, len(scored), PAGE)]
@@ -395,7 +436,10 @@ class AIHawk(App[None]):
             self.say(f"{error}{self.resume_next()}")
         except Exception as error:  # noqa: BLE001  The screen stays up and says what went wrong, instead of a traceback over it.
             self.start_failed(error)
-            if isinstance(error, RateLimitError) and error is self.reported and self.remembered and await self.free_plan_told():
+            if (
+                not session.config.local_base_url and isinstance(error, RateLimitError) and error is self.reported
+                and self.remembered and await self.free_plan_told()
+            ):
                 # The same file, read again as r would after the person gave it: the start is made anew.
                 self.resume = self.remembered
                 self.start()
@@ -567,12 +611,11 @@ class AIHawk(App[None]):
         """The rounds themselves, one at a time. While the jobs still come every job found is read, the best first, and the
         page shown is made again after each round; when they are all here, only as many as the pages need."""
         session = self.session
-        store = session.store
         failures = 0
         while True:
             self.make_pages()
             complete = session.library.complete()
-            if not store.with_status("new") or (complete and len(self.pages) >= self.page + 2 and len(self.spare()) >= AHEAD):
+            if not session.pending() or (complete and len(self.pages) >= self.page + 2 and len(self.spare()) >= AHEAD):
                 break
             self.show_progress()
             try:
@@ -587,7 +630,7 @@ class AIHawk(App[None]):
                 await asyncio.sleep(RETRY_PAUSES[failures])
                 failures += 1
             except Exception as error:
-                if not account_problem(error):
+                if session.config.local_base_url or not account_problem(error):
                     raise
                 # Asking again changes nothing until the account does: the jobs stay as they were, and the person is told what to do.
                 self.stuck = explain(error)
@@ -610,7 +653,7 @@ class AIHawk(App[None]):
 
     def check_empty(self) -> None:
         """Says so when the search is over and found no job: not while the jobs are still coming, or some wait to be read."""
-        if self.pages or self.session.store.with_status("new") or not self.session.library.complete():
+        if self.pages or self.session.pending() or not self.session.library.complete():
             return
         self.say(NO_JOBS, again=True)
 
@@ -691,7 +734,7 @@ class AIHawk(App[None]):
     def spare(self) -> list[str]:
         """The scored jobs no page holds yet, the best first."""
         paged = {job_id for page in self.pages for job_id in page}
-        return [item.job.id for item in self.session.store.all() if item.score is not None and item.job.id not in paged]
+        return [item.job.id for item in self.session.ranked() if item.job.id not in paged]
 
     def make_pages(self) -> None:
         """Pages from the jobs scored and not on one, up to the one after the page shown. A page is PAGE of them, sorted
@@ -702,7 +745,7 @@ class AIHawk(App[None]):
         said = self.query_one(Said)
         while len(self.pages) < self.page + 2:
             spare = self.spare()
-            if not spare or (len(spare) < PAGE and self.session.store.with_status("new")):
+            if not spare or (len(spare) < PAGE and self.session.pending()):
                 return
             self.pages.append(spare[:PAGE])
             number = len(self.pages)
@@ -719,7 +762,7 @@ class AIHawk(App[None]):
         round: the rows from the top to the cursor are kept as they are, so what the person is reading does not move; a job they
         selected stays; the rest of the page is the best of the others. What does not fit is in the reserve, for the later
         pages. With the cursor on the first row nothing is kept, and the page is just the best so far."""
-        ranked = [item.job.id for item in self.session.store.all() if item.score is not None]
+        ranked = [item.job.id for item in self.session.ranked()]
         if not ranked:
             return
         rank = {job_id: number for number, job_id in enumerate(ranked)}
@@ -774,7 +817,7 @@ class AIHawk(App[None]):
             table.move_cursor(row=0)
             self.keep_ahead()
             return
-        nothing_left = not self.session.store.with_status("new") and not self.spare()
+        nothing_left = not self.session.pending() and not self.spare()
         # Unless more are on their way: the page opens when the chunks still coming bring its jobs.
         if nothing_left and self.session.library.complete():
             self.say("No more jobs for this search." if self.pages else NO_JOBS, again=not self.pages)
@@ -814,7 +857,38 @@ class AIHawk(App[None]):
             if text:
                 self.session.store.set_description(item.job.id, text)
                 item = self.session.store.get(item.job.id) or item
-        self.push_screen(JobDetails(item))
+        self.push_screen(JobDetails(item, show_link=bool(self.session.config.local_base_url), pay_note=self.pay_note(item),
+                                    vacancy_note=self.vacancy_note(item)))
+
+    def pay_note(self, item: Stored) -> str:
+        pay = posting_pay(item.job.description).label() if self.session.config.minimum_annual_pay else ""
+        return "\n".join(note for note in (pay, remote_limits(item.job, self.session.area)) if note)
+
+    def vacancy_note(self, item: Stored) -> str:
+        if not self.session.boards:
+            return ""
+        vacancy = self.session.vacancy(item.job)
+        if vacancy and vacancy.verified:
+            return f"Employer-verified vacancy · {vacancy.source}"
+        return f"Unverified lead · {vacancy.source}" if vacancy else "Unverified lead · public feed"
+
+    def action_review(self) -> None:
+        item = self.current()
+        if item is not None and not any(worker.group == "review" and not worker.is_finished for worker in self.workers):
+            self.review_job(item)
+
+    @work(group="review")
+    async def review_job(self, item: Stored) -> None:
+        self.say(f"Reviewing {item.job.title} with {self.session.config.review_model}…", again=True)
+        try:
+            review = await self.session.review(item)
+        except ConfigError as error:
+            self.say(str(error), replace=True)
+        except Exception as error:  # noqa: BLE001  The screen stays open if the review server fails.
+            await self.failed(error)
+        else:
+            self.say("Review ready.", replace=True)
+            self.push_screen(JobDetails(item, show_link=True, review=review, pay_note=self.pay_note(item), vacancy_note=self.vacancy_note(item)))
 
     def action_open_link(self) -> None:
         item = self.current()
@@ -826,7 +900,7 @@ class AIHawk(App[None]):
         browser. A page turn still queued while the app quits finds the store closed: there is nothing left to score for."""
         if not self.is_running or self.applying() or any(worker.group == "flow" and worker.is_running for worker in self.workers):
             return
-        if self.session.store.with_status("new") or self.spare():
+        if self.session.pending() or self.spare():
             self.more_jobs()
 
     @work(exclusive=True, group="flow")
@@ -851,17 +925,20 @@ class AIHawk(App[None]):
     def setting_rows(self) -> list[tuple[str, str, str]]:
         # What to look for is not here: the titles and their graph come from the resume. A new resume changes them.
         config = self.session.config
-        return [
+        rows = [
             ("places", "Where", ", ".join(config.filters.locations)),
             ("exclude", "Leave out", ", ".join(config.filters.exclude)),
             ("max_age_days", "Posted within (days)", str(config.max_age_days)),
             ("resume", "Resume", (self.session.resume_name() or "loaded") if config.cv.is_file() else "none yet"),
-            ("answers", "Your answers", str(len(self.own_answers()))),
-            ("mail", "Your mail", self.mail_words()),
-            ("key", "OrcaRouter key", "saved" if config.api_key() else "none yet"),
-            # The models are not here: a person does not choose one, and aihawk.yaml still changes them.
-            ("folder", "Your files", str(config.workspace)),
         ]
+        if not config.local_base_url:
+            rows.extend([
+                ("answers", "Your answers", str(len(self.own_answers()))),
+                ("mail", "Your mail", self.mail_words()),
+                ("key", "OrcaRouter key", "saved" if config.api_key() else "none yet"),
+            ])
+        rows.append(("folder", "Your files", str(config.workspace)))
+        return rows
 
     def own_answers(self) -> dict[str, str]:
         """The answers that are the person's: AIHawk's own, a password it made, are not for them to read or change."""
@@ -1032,10 +1109,46 @@ class AIHawk(App[None]):
             self.say("No resume given." if self.session.needs_resume() else "Your resume was not changed.")
 
     def action_apply(self) -> None:
+        if self.session.config.local_base_url:
+            if self.applying():
+                self.say(SENDING)
+                return
+            items = [item for job_id in self.selected if (item := self.session.store.get(job_id))]
+            current = self.current()
+            if not items and current:
+                items = [current]
+            added = sum(self.session.store.queue_add(item) for item in items if self.session.eligible(item.job))
+            if added:
+                self.selected -= {item.job.id for item in items}
+                self.refresh_jobs()
+                self.say(f'{added} added to the approval queue.')
+            self.action_approval_queue()
+            return
         # After `busy`: a sign-in of our own holds the browser's profile, and that is not another window.
         if self.busy() or not self.browser_ready():
             return
         self.apply_selected()
+
+    def action_approval_queue(self) -> None:
+        if not self.session.config.local_base_url or self.applying():
+            return
+        mode = 'dry-run' if dry_run() else self.session.config.local_application_mode
+        self.push_screen(ApplicationQueue(self.session.store, mode), self.run_approval_queue)
+
+    def run_approval_queue(self, requested: bool) -> None:
+        if requested and not self.applying() and self.browser_ready():
+            self.process_approved()
+
+    @work(exclusive=True, group='apply')
+    async def process_approved(self) -> None:
+        from aihawk.application_queue import run_approved
+
+        try:
+            await run_approved(self.session, self.say)
+        except ConfigError as error:
+            self.say(str(error))
+        finally:
+            self.refresh_jobs()
 
     def browser_ready(self) -> bool:
         """Whether the browser can open here; if not, each cause is said with the one thing to do, and told to the makers by its name."""

@@ -32,6 +32,7 @@ from textual.widgets import DataTable, Input, RichLog, Static
 
 import aihawk.tui as tui_module
 from aihawk import apply as apply_module
+from aihawk import llm as llm_module
 from aihawk import session as session_module
 from aihawk import telemetry
 from aihawk.apply import Outcome
@@ -169,6 +170,85 @@ def test_a_scored_posting_with_no_text_keeps_its_score_and_the_row_carries_no_st
 def companies(app: AIHawk) -> list[str]:
     table = app.query_one(DataTable)
     return [str(table.get_row_at(index)[2]) for index in range(table.row_count)]
+
+
+def test_local_workspace_searches_and_scores_using_only_chat_completions(
+    home: Path, resume: Path, monkeypatch: pytest.MonkeyPatch, tracked: list[dict[str, Any]],
+) -> None:
+    settings = home / "aihawk.yaml"
+    with settings.open("a", encoding="utf-8") as file:
+        file.write("local_base_url: http://127.0.0.1:8080/v1\nmodel: local-qwen\nreview_model: local-glm\n"
+                   "local_disable_thinking: true\n"
+                   "goals: Keep promising roles with unknown pay.\n"
+                   "filters:\n  include: [Python Engineer]\n  locations: [Milan]\n")
+    store = Store(load_config(home).store_file)
+    store.set_state(MAIL_PROVIDER, "")
+    store.close()
+    requests = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "http://127.0.0.1:8080/v1/chat/completions"
+        assert request.headers["Authorization"] == "Bearer local-no-auth"
+        payload = json.loads(request.content)
+        schema = payload["response_format"]["json_schema"]["name"]
+        assert payload["model"] == ("local-glm" if schema == "job_review" else "local-qwen")
+        assert payload["max_tokens"] == {"search_profile": 2048, "job_fit": 192, "job_review": 512}[schema]
+        assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+        requests.append(schema)
+        if schema == "search_profile":
+            assert CV_TEXT.strip() in payload["messages"][1]["content"]
+            value = PROFILE
+        elif schema == "job_review":
+            details = json.loads(payload["messages"][1]["content"])
+            assert details["job"]["employer"] == "Bestco"
+            value = {"fit": "Relevant Python experience.", "gaps": "Confirm the required seniority.", "pay": "Unlisted."}
+        else:
+            assert schema == "job_fit"
+            details = json.loads(payload["messages"][1]["content"])
+            assert "unknown pay" in details["preferences"]
+            value = {"rating": {"Bestco": 5, "Lowly": 4, "Noplugin": 2}[details["job"]["employer"]]}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(value)}}]})
+
+    monkeypatch.delenv("AIHAWK_LOCAL_API_KEY", raising=False)
+    monkeypatch.setattr(llm_module, "DefaultAsyncHttpxClient", lambda **options: httpx.AsyncClient(transport=httpx.MockTransport(reply), **options))
+
+    async def run() -> None:
+        app = AIHawk(home, resume)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await settle(pilot, app)
+            assert companies(app) == ["Bestco", "Lowly", "Noplugin"]
+            assert not app.session.engine and not app.mail_asked
+            assert app.check_action("apply", ())
+            app.session.store.set_description(app.current().job.id, "Support Python services and triage production incidents.")
+            await pilot.press("v")
+            await wait_for_screen(pilot, JobDetails)
+            assert ("Pay listed in the posting", "Unlisted.") in app.screen.review
+            assert [row.score for row in app.session.store.all()] == [5.0, 4.0, 2.0]
+            await pilot.press('escape', 'a')
+            await pilot.pause()
+            queued, = app.session.store.queued()
+            assert queued.state == 'pending'
+            await pilot.press('a')
+            assert app.session.store.queued()[0].state == 'approved'
+            await pilot.press('r', 'escape', 'p')
+            assert app.session.store.queued()[0].state == 'rejected'
+            with pytest.raises(ConfigError, match="application approval queue"):
+                await app.session.apply(app.session.store.all()[0], app.say)
+            await app.session.client.close()
+
+    asyncio.run(run())
+    assert load_config(home).filters.include == ("Python Engineer",)
+    assert requests == ["search_profile", "job_fit", "job_fit", "job_fit", "job_review"]
+    assert tracked == []
+
+
+def test_local_launch_requires_a_private_inference_url(home: Path) -> None:
+    result = CliRunner().invoke(cli_main, ["--local", "--workspace", str(home)])
+    assert isinstance(result.exception, ConfigError)
+    assert "set local_base_url" in str(result.exception)
+    (home / "aihawk.yaml").write_text("local_base_url: https://example.com/v1\nmodel: model-name\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="private LAN IP"):
+        load_config(home)
 
 
 def test_a_resume_is_all_it_takes_to_get_the_best_jobs_first(home: Path, resume: Path) -> None:

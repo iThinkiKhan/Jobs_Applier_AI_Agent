@@ -144,6 +144,10 @@ def _place_and_age(filters: Filters, max_age_days: int) -> tuple[list[str], list
         unnamed = ", ".join(repr(word) for word in NO_PLACE)
         places.append(f"(coalesce(country, '') = '' AND lower(trim(coalesce(location, ''))) IN ({unnamed}))")
         clauses.append("(" + " OR ".join(places) + ")")
+    if filters.regions:
+        region, words = _any_word("coalesce(location, '')", filters.regions)
+        clauses.append(region)
+        parameters += words
     # A posting with no date is kept: many sources have none.
     clauses.append(f"(posted_at IS NULL OR posted_at >= now()::TIMESTAMP - INTERVAL {int(max_age_days)} DAY)")
     return clauses, parameters
@@ -228,7 +232,7 @@ def search(library: Library, filters: Filters, max_age_days: int, limit: int = R
         clauses.append(f"NOT {clause}")
         parameters += words
 
-    connection = duckdb.connect()
+    connection = duckdb.connect(config=library.query_limits)
     try:
         if not library.view(connection):
             return []

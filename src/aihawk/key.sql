@@ -12,6 +12,11 @@ CREATE OR REPLACE MACRO posting_link(url) AS lower(regexp_replace(regexp_replace
 -- posting under jobs., careers. and api., with a slug and a query that vary: its numeric id is the posting. Greenhouse
 -- serves one posting from several hosts.
 CREATE OR REPLACE MACRO posting_key(url) AS CASE
+    WHEN regexp_matches(posting_link(url), '^governmentjobs\.com/(careers/[^/]+/)?jobs/(newprint/)?[0-9]+(-[0-9]+)?([/?#]|$)')
+        THEN 'governmentjobs:' || regexp_extract(posting_link(url), '/jobs/(?:newprint/)?([0-9]+(?:-[1-9][0-9]*)?)', 1)
+    WHEN regexp_matches(posting_link(url), '^(phl\.)?applitrack\.com/[^/]+/.*[?&]applitrackjobid=[0-9]+([&#]|$)')
+        THEN 'applitrack:' || regexp_extract(posting_link(url), '\.com/([^/]+)/', 1)
+            || ':' || regexp_extract(posting_link(url), '[?&]applitrackjobid=([0-9]+)', 1)
     WHEN regexp_matches(posting_link(url), '^[a-z0-9-]+\.wd[0-9]+\.myworkdayjobs\.com/.*_[^_/]+$')
         THEN 'workday:' || regexp_extract(posting_link(url), '^([a-z0-9-]+)\.', 1) || ':' || regexp_extract(posting_link(url), '_([^_/]+)$', 1)
     WHEN regexp_matches(posting_link(url), '^wd[0-9]+\.myworkdaysite\.com/(.*/)?recruiting/[^/]+/.*_[^_/]+$')

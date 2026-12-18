@@ -13,6 +13,7 @@ from openai import (
     AsyncOpenAI,
     AuthenticationError,
     BadRequestError,
+    DefaultAsyncHttpxClient,
     InternalServerError,
     RateLimitError,
 )
@@ -281,19 +282,35 @@ def explain(error: Exception, step: str = "press → to go on.") -> str:
 
 def make_client(config: Config) -> AsyncOpenAI:
     key = config.api_key()
+    if config.local_base_url:
+        return AsyncOpenAI(
+            base_url=config.local_base_url, api_key=key, max_retries=1, timeout=TIMEOUT,
+            http_client=DefaultAsyncHttpxClient(trust_env=False, follow_redirects=False),
+        )
     if not key:
         raise ConfigError(f"no model key: set {KEY_ENV} (create one at {KEY_URL})")
     # The SDK retries 429s and 5xx itself and honours Retry-After, which is all OrcaRouter sends about its limits.
     return AsyncOpenAI(base_url=DEFAULT_BASE_URL, api_key=key, max_retries=5, timeout=TIMEOUT)
 
 
-async def structured(client: AsyncOpenAI, model: str, system: str, user: str, name: str, schema: dict[str, Any]) -> dict[str, Any]:
+async def structured(
+    client: AsyncOpenAI, model: str, system: str, user: str, name: str, schema: dict[str, Any],
+    *, max_tokens: int | None = None, disable_thinking: bool = False, temperature: float | None = None,
+) -> dict[str, Any]:
     """One answer that follows `schema`. A reply that is not that JSON raises: nothing is guessed from it."""
+    options: dict[str, Any] = {}
+    if max_tokens is not None:
+        options["max_tokens"] = max_tokens
+    if temperature is not None:
+        options["temperature"] = temperature
+    if disable_thinking:
+        options["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
     response, request_id = await chat(
         client,
         model=model,
         messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
         response_format={"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": schema}},
+        **options,
     )
     SPEND.note(model, getattr(response, "usage", None), request_id)
     content = response.choices[0].message.content

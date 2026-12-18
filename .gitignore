@@ -12,3 +12,8 @@ build/
 aihawk.yaml
 cv.md
 answers.yaml
+discord-webhook
+discord-bot.json
+latest-matches.json
+candidate-profile.yaml
+!examples/candidate-profile.yaml

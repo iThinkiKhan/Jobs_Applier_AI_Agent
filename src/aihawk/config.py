@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -14,6 +16,9 @@ KEY_FILE = "key"
 DEFAULT_BASE_URL = "https://api.orcarouter.ai/v1"
 # The variable that holds the model key, unless the settings name another. The browser is given no variable that holds a key.
 KEY_ENV = "ORCAROUTER_API_KEY"
+LOCAL_KEY_ENV = "AIHAWK_LOCAL_API_KEY"
+LOCAL_PLACEHOLDER_KEY = "local-no-auth"
+LOCAL_NETWORKS = tuple(ip_network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"))
 # Where a person gets a key. A referral link, as the README says: AIHawk gets a share of what is spent through it.
 KEY_URL = "https://www.orcarouter.ai/ref/ref_accd17afb78fc95ac4d7"
 # Fills the forms and reads their screenshots. Chosen over z-ai/glm-5.3-flash, which was slower and dearer on the same forms.
@@ -78,6 +83,7 @@ class Filters:
     cities: tuple[str, ...] = ()
     countries: tuple[str, ...] = ()
     plan: Plan = field(default_factory=Plan)
+    regions: tuple[str, ...] = ()
 
     def titles(self) -> str:
         """What a person reads as the job titles searched: the first wording of each of the plan's first nodes, not their ids."""
@@ -95,6 +101,12 @@ class Config:
     quick_model: str = DEFAULT_QUICK_MODEL
     decision_model: str = DEFAULT_DECISION_MODEL
     filters: Filters = field(default_factory=Filters)
+    local_base_url: str = ""
+    review_model: str = ""
+    local_disable_thinking: bool = False
+    minimum_annual_pay: int = 0
+    exclude_short_term: bool = False
+    local_application_mode: str = "dry-run"
 
     @property
     def cv(self) -> Path:
@@ -124,6 +136,8 @@ class Config:
 
     def api_key(self) -> str:
         """The model's key: from the environment, or the one the person typed in."""
+        if self.local_base_url:
+            return os.environ.get(LOCAL_KEY_ENV, "").strip() or LOCAL_PLACEHOLDER_KEY
         from_environment = os.environ.get(KEY_ENV, "").strip()
         if from_environment:
             return from_environment
@@ -231,6 +245,27 @@ def _plan(value: object) -> Plan:
     return Plan(nodes, arcs)
 
 
+def _local_url(value: object) -> str:
+    if value is None:
+        return ""
+    message = "local_base_url must be an HTTP(S) /v1 URL with a loopback or private LAN IP address"
+    try:
+        url = _text(value, "local_base_url").strip().rstrip("/")
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        port = parts.port
+        address = ip_address(host)
+    except ValueError:
+        raise ConfigError(message) from None
+    if (
+        parts.scheme not in {"http", "https"} or parts.path != "/v1" or parts.query or parts.fragment
+        or parts.username is not None or "%" in host or port == 0
+        or not (address.is_loopback or any(address in network for network in LOCAL_NETWORKS))
+    ):
+        raise ConfigError(message)
+    return url
+
+
 def load_config(workspace: Path) -> Config:
     """The settings in the folder. Nothing there yet is a new search, not an error."""
     path = workspace / CONFIG_FILE
@@ -245,15 +280,32 @@ def load_config(workspace: Path) -> Config:
 
     filters = raw.get("filters") or {}
     if not isinstance(filters, dict):
-        raise ConfigError("filters must be a mapping with include, exclude, locations, cities, countries and plan")
+        raise ConfigError("filters must be a mapping")
+    local_url = _local_url(raw.get("local_base_url"))
+    model = _text(raw.get("model"), "model for local inference").strip() if local_url else str(raw.get("model") or DEFAULT_MODEL)
+    review_model = str(raw.get("review_model") or "").strip()
+    if review_model and not local_url:
+        raise ConfigError("review_model requires local_base_url")
+    disable_thinking = raw.get("local_disable_thinking", False)
+    if not isinstance(disable_thinking, bool):
+        raise ConfigError("local_disable_thinking must be true or false")
+    minimum_pay = raw.get("minimum_annual_pay", 0)
+    if type(minimum_pay) is not int or minimum_pay < 0:
+        raise ConfigError("minimum_annual_pay must be a nonnegative whole dollar amount")
+    exclude_short_term = raw.get("exclude_short_term", False)
+    if not isinstance(exclude_short_term, bool):
+        raise ConfigError("exclude_short_term must be true or false")
+    local_application_mode = raw.get("local_application_mode", "dry-run")
+    if local_application_mode not in ("dry-run", "live"):
+        raise ConfigError("local_application_mode must be dry-run or live")
     return Config(
         workspace=workspace,
         goals=str(raw.get("goals") or ""),
         database=DEFAULT_DATABASE if str(raw.get("database") or OLD_DATABASE) == OLD_DATABASE else str(raw["database"]),
         max_age_days=_days(raw.get("max_age_days", DEFAULT_MAX_AGE_DAYS), "max_age_days"),
-        model=str(raw.get("model") or DEFAULT_MODEL),
-        quick_model=str(raw.get("quick_model") or DEFAULT_QUICK_MODEL),
-        decision_model=str(raw.get("decision_model") or DEFAULT_DECISION_MODEL),
+        model=model,
+        quick_model=str(raw.get("quick_model") or (model if local_url else DEFAULT_QUICK_MODEL)),
+        decision_model=str(raw.get("decision_model") or (model if local_url else DEFAULT_DECISION_MODEL)),
         filters=Filters(
             _words(filters.get("include"), "filters.include"),
             _words(filters.get("exclude"), "filters.exclude"),
@@ -261,5 +313,12 @@ def load_config(workspace: Path) -> Config:
             _words(filters.get("cities"), "filters.cities"),
             _words(filters.get("countries"), "filters.countries"),
             _plan(filters.get("plan")),
+            _words(filters.get("regions"), "filters.regions"),
         ),
+        local_base_url=local_url,
+        review_model=review_model,
+        local_disable_thinking=disable_thinking,
+        minimum_annual_pay=minimum_pay,
+        exclude_short_term=exclude_short_term,
+        local_application_mode=local_application_mode,
     )

@@ -1,0 +1,86 @@
+local_base_url: http://127.0.0.1:18080/v1
+model: qwen2.5-1.5b-local
+max_age_days: 30
+minimum_annual_pay: 70000
+exclude_short_term: true
+goals: >-
+  Prioritize full-time municipal, public-safety, school district, and county IT roles near Wood Dale, Illinois,
+  extending through Elgin and the Crystal Lake area. Favor systems and network administration, IT support,
+  Microsoft 365 and endpoint operations, and police technology, CAD, and 911 systems. Consider relevant
+  private-sector and IT leadership roles. Require at least $70,000 in listed starting base pay. Keep promising leads with
+  unknown compensation for review, and favor employer postings when available.
+filters:
+  regions: [Illinois, IL]
+  include:
+    - System Technician
+    - Systems Technician
+    - System Administrator
+    - Systems Administrator
+    - Network Administrator
+    - Network Services
+    - Network Engineer
+    - Security Analyst
+    - Security Engineer
+    - Security Operations
+    - Cybersecurity
+    - Information Security
+    - Security Administrator
+    - Infrastructure Engineer
+    - Systems Engineer
+    - IT Support
+    - IT Specialist
+    - IT Technician
+    - IT Manager
+    - IT Supervisor
+    - IT Director
+    - Information Technology
+    - Information Systems
+    - Technology Operations
+    - Technology Director
+    - Technology Specialist
+    - Technical Support Services
+    - Service Desk
+    - Public Safety Information
+    - Public Safety Systems
+    - Police Technology
+    - CAD Administrator
+    - 911 Systems
+  locations:
+    - Wood Dale
+    - Bensenville
+    - Itasca
+    - Addison
+    - Elmhurst
+    - Lombard
+    - Glendale Heights
+    - Downers Grove
+    - Wheaton
+    - Carol Stream
+    - West Chicago
+    - Naperville
+    - Schaumburg
+    - Elk Grove Village
+    - Roselle
+    - Hanover Park
+    - Bartlett
+    - Streamwood
+    - Des Plaines
+    - Arlington Heights
+    - Palatine
+    - Barrington
+    - Hoffman Estates
+    - Elgin
+    - South Elgin
+    - St. Charles
+    - Saint Charles
+    - Geneva
+    - Batavia
+    - Algonquin
+    - Huntley
+    - Cary
+    - Crystal Lake
+    - McHenry
+    - Woodstock
+    - Wauconda
+    - Grayslake
+    - Libertyville

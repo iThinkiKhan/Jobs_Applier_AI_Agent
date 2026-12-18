@@ -67,6 +67,17 @@ def catalogue(tmp_path: Path, rows: list[tuple[str, str, str, str]]) -> str:
     return publish(connection, tmp_path, 4)
 
 
+def test_a_required_region_disambiguates_a_city_and_excludes_unspecified_remote_jobs(tmp_path: Path) -> None:
+    path = catalogue(tmp_path, [
+        ("local", "Systems Administrator", "Village", "Geneva, IL"),
+        ("name", "Systems Administrator", "School", "Geneva, Illinois"),
+        ("swiss", "Systems Administrator", "Business", "Geneva, Switzerland"),
+        ("remote", "Systems Administrator", "Employer", "Remote"),
+    ])
+    filters = Filters(include=("systems administrator",), locations=("Geneva",), regions=("IL", "Illinois"))
+    assert {job.id for job in found(path, filters, 30, tmp_path)} == {"local", "name"}
+
+
 def test_a_title_holding_the_rare_node_comes_before_one_holding_only_the_common_one(tmp_path: Path) -> None:
     connection = duckdb.connect()
     connection.execute("CREATE TABLE t (key VARCHAR, url VARCHAR, title VARCHAR, company VARCHAR, location VARCHAR, description VARCHAR, posted_at VARCHAR)")

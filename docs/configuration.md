@@ -25,12 +25,19 @@ What the forms are told about you beyond the CV (email, phone, location, links, 
 | `goals` | empty | What you are looking for, in your own words. Jev reads it. |
 | `database` | `https://huggingface.co/datasets/feder-cr/jobs/resolve/main/library/manifest.json` | Where the job database is: the URL of its `manifest.json`, or the path of a local one. AIHawk downloads into `data/library` the chunks the search's days need, the newest jobs first; after that, only what changed. |
 | `max_age_days` | `15` | How many days back a search looks; "Posted within (days)" in Settings. AIHawk downloads only the part of the database these days need, all of it before the first search. The database holds the last 30 days, so a larger number finds nothing more. A posting its source does not date is dated by the day the database first saw it. |
+| `local_base_url` | empty | OpenAI-compatible `/v1` URL on a loopback or private LAN IP. Enables [local search and scoring](local-inference.md) and requires a `model` ID from that server. |
+| `local_disable_thinking` | `false` | Passes `enable_thinking: false` to the local server for structured job-search calls. Enable this for models and servers that support the llama.cpp chat template option. |
+| `local_application_mode` | `dry-run` | Prepares approved applications without entering candidate data on employer sites. `live` allows only explicitly approved jobs after the [Micro browser validation](local-inference.md#application-approval-queue) passes for this workspace and model. |
+| `minimum_annual_pay` | `0` | Minimum listed annual base pay in US dollars. Uses the low end of each stated range and flags postings whose minimum pay is unknown. Set to `0` to turn the filter off. |
+| `exclude_short_term` | `false` | Exclude internships, seasonal jobs, and postings with an explicit temporary or fixed-term position type. The Micro launcher enables this for municipal workspaces. |
 | `model` | `deepseek/deepseek-v4.1-flash` | Fills the application forms. |
 | `quick_model` | `google/gemini-3.5-flash` | Writes the search plan from your CV, and the other short calls of a search. |
 | `decision_model` | `typesafe/jev-1.14` | Jev, which answers for each posting whether it is in line with you; how sure it is makes the score, from 1 to 5. |
+| `review_model` | empty | Optional model on the local inference server. Press `v` to review the selected posting’s fit, qualifications, and listed pay. |
 | `filters.include` | empty | Title words to search for. With no `plan`, each word is one title. AIHawk asks for a resume until there is a CV and at least one of these. Reading a resume writes this and `plan`, and the Settings screen does not offer them: a different search comes from a different resume. |
 | `filters.exclude` | empty | Whole words: a posting whose title has one of them is left out. |
 | `filters.locations` | empty | Places a posting's location must name, as whole words. |
 | `filters.countries` | empty | Countries. A posting in one of them passes. With `locations`, a posting that names one of those places passes only if its country is empty or one of these. |
 | `filters.cities` | empty | Cities. A posting whose location names one ranks higher; others are not left out. |
+| `filters.regions` | empty | A posting’s location must contain one of these state or region names or abbreviations as a whole word. Use it with `filters.locations` for towns that share a name across states or countries. |
 | `filters.plan` | empty | The title plan, with `nodes` and `arcs`. Each node has an `id`, a `weight` and `forms`, the wordings with their weights; a node of weight 0 only conditions the arcs. Each arc has `when` or `unless` (a node or a phrase in the title) and `then`, a list of `target` and `multiplier`; the target `*` is the whole title. Empty: the plan is `filters.include`. |

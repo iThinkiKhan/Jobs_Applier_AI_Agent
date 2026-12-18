@@ -14,8 +14,10 @@ import pytest
 from mcp import ClientSession
 from mcp.client.stdio import stdio_client
 
-from aihawk.apply import _open_browser, _server, apply_to_job, server_parameters
+from aihawk.application_queue import VALIDATION, validate_applications
+from aihawk.apply import LocalApplication, _open_browser, _server, apply_to_job, server_parameters
 from aihawk.database import Job
+from aihawk.session import Session
 from fakes import ScriptedModel, tool_call
 
 pytestmark = pytest.mark.browser
@@ -262,3 +264,46 @@ def test_the_newest_server_still_has_what_aihawk_calls(tmp_path: Path) -> None:
             assert started.instructions
 
     asyncio.run(check())
+
+
+def test_local_validation_reaches_submit_with_real_browser_and_synthetic_data(tmp_path: Path) -> None:
+    (tmp_path / 'aihawk.yaml').write_text('local_base_url: http://127.0.0.1:8080/v1\nmodel: qwen-test\n', encoding='utf-8')
+    session = Session(tmp_path)
+    session._client = ScriptedModel(
+        [tool_call('browser_snapshot')],
+        [tool_call('browser_type', selector='#full', text='Jordan Example')],
+        [tool_call('browser_click', selector='#resume')],
+        [tool_call('finish_form', status='ready', summary='Reached Submit too early', submit_selector='button[type=submit]')],
+        [tool_call('browser_upload_files', selector='#resume', paths=['cannot-choose-a-file.txt'])],
+        [tool_call('finish_form', status='ready', summary='Completed synthetic form', submit_selector='button[type=submit]')],
+    )
+    try:
+        asyncio.run(validate_applications(session))
+        assert session.store.state(VALIDATION)
+        assert not session.store.sent()
+    finally:
+        session.close()
+
+
+def test_local_approved_submission_keeps_a_synthetic_receipt_once(site: str, tmp_path: Path) -> None:
+    cv = tmp_path / 'synthetic.pdf'
+    cv.write_bytes(b'%PDF-1.4 synthetic')
+    armed = []
+
+    def arm() -> bool:
+        armed.append(True)
+        return True
+
+    policy = LocalApplication(site, cv, frozenset({'Ada Rossi'}), False, arm, synthetic=True)
+    model = ScriptedModel(
+        [tool_call('browser_type', selector='#name', text='Ada Rossi')],
+        [tool_call('browser_upload_files', selector='#resume', paths=[])],
+        [tool_call('finish_form', status='ready', summary='Completed test form', submit_selector='#send')],
+        json.dumps({'outcome': 'submitted', 'evidence': 'The application was received.'}),
+    )
+    job = Job('test', 'Acme', 'Engineer', 'Rome', site, site, '')
+    outcome = asyncio.run(apply_to_job(model, 'm', job, '', '{}', cv, tmp_path, tmp_path / 'browser-profile', local=policy))
+    assert outcome.status == 'submitted', outcome.summary
+    assert len(armed) == 1 and len(Site.posts) == 1
+    assert b'Ada Rossi' in Site.posts[0] and b'%PDF' in Site.posts[0]
+    assert 'application was received' in outcome.proof.evidence.lower()

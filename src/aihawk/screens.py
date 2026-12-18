@@ -20,7 +20,7 @@ from textual.widgets import DataTable, Footer, Input, RichLog, Static
 
 from aihawk.apply import why_not_sent
 from aihawk.llm import money
-from aihawk.store import SENT_MARKS, SUBMITTED, Sent, Stored, sent_word
+from aihawk.store import SENT_MARKS, SUBMITTED, Queued, Sent, Store, Stored, sent_word
 
 
 class Said(RichLog):
@@ -221,6 +221,75 @@ def clipped(text: str, width: int) -> Text:
 STATUS_WIDTH = 28
 
 
+class ApplicationQueue(ModalScreen[bool]):
+    BINDINGS: ClassVar = [Binding('escape,q,p', 'close', 'Back'), Binding('a', 'approve', 'Approve'),
+                           Binding('r', 'reject', 'Reject'), Binding('x', 'run', 'Run approved'), Binding('o', 'open_posting', 'Posting')]
+
+    def __init__(self, store: Store, mode: str) -> None:
+        super().__init__()
+        self.store, self.mode = store, mode
+        self.entries: list[Queued] = []
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id='wide'):
+            yield Static(f'Application queue · {self.mode}', id='question', markup=False)
+            yield Rows(cursor_type='row')
+            yield Static('', id='queue-note', markup=False)
+            yield Static('A approve for submission · R reject · X run approved · O open posting · Esc back', classes='hint')
+
+    def on_mount(self) -> None:
+        table = self.query_one(DataTable)
+        table.add_columns('Company', 'Job', 'State', 'Résumé')
+        self.reload()
+        table.focus()
+
+    def reload(self) -> None:
+        table = self.query_one(DataTable)
+        row = table.cursor_row or 0
+        self.entries = self.store.queued()
+        table.clear()
+        for entry in self.entries:
+            job = entry.item.job
+            state = {'dry_run': 'dry run complete', 'armed': 'check employer'}.get(entry.state, entry.state)
+            table.add_row(clipped(job.company, 24), clipped(job.title, 40), state, clipped(entry.resume, 24), key=entry.key)
+        if self.entries:
+            table.move_cursor(row=min(row, len(self.entries) - 1))
+        self.show_entry()
+
+    def current(self) -> Queued | None:
+        row = self.query_one(DataTable).cursor_row or 0
+        return self.entries[row] if 0 <= row < len(self.entries) else None
+
+    @on(DataTable.RowHighlighted)
+    def show_entry(self) -> None:
+        entry = self.current()
+        message = f'{entry.item.job.url}\n{entry.note}' if entry else 'Add jobs from the results with A.'
+        self.query_one('#queue-note', Static).update(message)
+
+    def decide(self, approve: bool) -> None:
+        entry = self.current()
+        if entry is not None and not self.store.queue_decide(entry.key, approve):
+            self.notify('This application cannot change approval state.')
+        self.reload()
+
+    def action_approve(self) -> None:
+        self.decide(True)
+
+    def action_reject(self) -> None:
+        self.decide(False)
+
+    def action_open_posting(self) -> None:
+        entry = self.current()
+        if entry and entry.item.job.url.startswith(('http://', 'https://')):
+            webbrowser.open(entry.item.job.url)
+
+    def action_run(self) -> None:
+        self.dismiss(True)
+
+    def action_close(self) -> None:
+        self.dismiss(False)
+
+
 class SentList(ModalScreen[None]):
     """Every job tried, the newest first. Enter opens one in full."""
 
@@ -317,17 +386,31 @@ def readable(text: str) -> str:
 
 
 class JobDetails(ModalScreen[None]):
-    """The job as its posting says it: the role, the company, where, and the posting's text. Nothing else."""
+    """The posting and an optional model review."""
 
     BINDINGS: ClassVar = [
         Binding("space,enter", "select", "Select", key_display="space"),
         Binding("escape,i,q", "close", "Back", key_display="esc"),
         Binding("o", "open_link", "Open the posting"),
+        Binding("c", "copy_link", "Copy link"),
     ]
 
-    def __init__(self, item: Stored) -> None:
+    def __init__(
+        self, item: Stored, *, show_link: bool = False, review: tuple[tuple[str, str], ...] = (), pay_note: str = "", vacancy_note: str = "",
+    ) -> None:
         super().__init__()
         self.item = item
+        self.show_link = show_link
+        self.review = review
+        self.pay_note = pay_note
+        self.vacancy_note = vacancy_note
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "copy_link":
+            return self.show_link
+        if action == "select":
+            return not self.review
+        return super().check_action(action, parameters)
 
     def compose(self) -> ComposeResult:
         job = self.item.job
@@ -335,7 +418,18 @@ class JobDetails(ModalScreen[None]):
             yield Static(Text(job.title), id="question")
             yield Static(Text(" · ".join(part for part in (job.company, job.location) if part)), classes="hint")
             with VerticalScroll(id="text"):
-                yield Static(Text(readable(job.description) or "This posting has no description. You can still apply: the form is filled from your resume."))
+                if self.show_link:
+                    yield Static(Text(job.url + "\n"))
+                if self.pay_note:
+                    yield Static(Text(self.pay_note + "\n"))
+                if self.vacancy_note:
+                    yield Static(Text(self.vacancy_note + "\n"))
+                for label, value in self.review:
+                    yield Static(Text.assemble((label, "bold"), "\n", value, "\n"))
+                empty = "This posting has no description."
+                if not self.show_link:
+                    empty += " You can still apply: the form is filled from your resume."
+                yield Static(Text(readable(job.description) or empty))
             yield Footer()
 
     def on_mount(self) -> None:
@@ -351,6 +445,9 @@ class JobDetails(ModalScreen[None]):
 
     def action_open_link(self) -> None:
         webbrowser.open(self.item.job.url)
+
+    def action_copy_link(self) -> None:
+        self.app.copy_to_clipboard(self.item.job.url)
 
 
 class Settings(ModalScreen[str | None]):

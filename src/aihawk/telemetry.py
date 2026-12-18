@@ -166,8 +166,9 @@ def install_id(data_dir: Path) -> str:
 class Telemetry:
     """The events of one run of AIHawk, and how far its start came: where people stop before their first search."""
 
-    def __init__(self, data_dir: Path) -> None:
+    def __init__(self, data_dir: Path, *, enabled: bool = True) -> None:
         self.data_dir = data_dir
+        self.enabled = enabled
         self.opened = time.monotonic()
         self.last_step = "opened"
         self.searched = False
@@ -176,7 +177,7 @@ class Telemetry:
     def track(self, event: str, **properties: Any) -> None:
         """One event, sent in the background: AIHawk never waits for it. Not a daemon thread, so quitting right after an
         application still sends it, within the request's timeout. A dry run sends nothing."""
-        if dry_run():
+        if not self.enabled or dry_run():
             return
         if self._id is None:
             self._id = install_id(self.data_dir)
@@ -199,7 +200,8 @@ class Telemetry:
         threading.Thread(target=send, args=(body,), name="telemetry").start()
 
     def started(self) -> None:
-        self.track("app_started", country=computer_country())
+        if self.enabled:
+            self.track("app_started", country=computer_country())
 
     def step(self, name: str, **properties: Any) -> None:
         """How far a start has come."""
