@@ -15,11 +15,11 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from aihawk.application_profile import Candidate, load_candidate
-from aihawk.apply import DRY_RUN, LocalApplication, Outcome, apply_to_job
+from aihawk.apply import DRY_RUN, NOT_SENT, LocalApplication, Outcome, apply_to_job
 from aihawk.config import ConfigError, dry_run
 from aihawk.database import Job
 from aihawk.greenhouse import posting_text, serves
-from aihawk.llm import structured
+from aihawk.llm import chat, structured
 from aihawk.plugins import plugin_for
 from aihawk.scoring import not_answering, pick_resume
 from aihawk.search_rules import APPLIED_FILE, load_applied
@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from aihawk.session import Session
 
 TIME_LIMIT = 420
+WAKES = 3
 VALIDATION = 'local_application_dry_run'
 FACTS_SCHEMA = {'type': 'object', 'additionalProperties': False, 'required': ['facts'],
                 'properties': {'facts': {'type': 'array', 'items': {'type': 'string'}}}}
@@ -78,6 +79,21 @@ async def _answers(session: Session, candidate: Candidate, job: Job) -> dict[str
     return answers
 
 
+async def wake(session: Session, say: Callable[[str], None]) -> None:
+    """Have the local server load the model before an application's clock starts: that alone can take minutes."""
+    for attempt in range(WAKES):
+        try:
+            await chat(session.client, model=session.config.decision_model, messages=[{'role': 'user', 'content': 'Say ok'}], max_tokens=4)
+            return
+        except Exception as error:
+            if not not_answering(error):
+                raise
+            say('Waiting for the local model.')
+            if attempt + 1 < WAKES:
+                await asyncio.sleep(10)
+    raise ConfigError('The local model did not start. The job is still approved and nothing was sent.')
+
+
 async def run_approved(session: Session, say: Callable[[str], None], only: str = '') -> None:
     """The approved jobs, one at a time; with `only`, the one job of that key."""
     if not session.config.local_base_url:
@@ -113,6 +129,8 @@ async def _process(session: Session, entry: Queued, claim: str, candidate: Candi
             label, outcome = await _attempt(session, entry, claim, candidate, live)
             if outcome.reason == DRY_RUN:
                 state = 'dry_run'
+            elif outcome.reason == NOT_SENT:
+                state = 'not_sent'
             elif outcome.status == 'submitted':
                 state = 'submitted'
             note, proof = outcome.summary, outcome.proof

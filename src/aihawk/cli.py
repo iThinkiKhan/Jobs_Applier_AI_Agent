@@ -115,11 +115,12 @@ def main(resume: Path | None, workspace: Path | None, local: bool, compare_resum
 
 
 async def _apply_one(workspace: Path, key: str) -> None:
-    from aihawk.application_queue import run_approved
+    from aihawk.application_queue import run_approved, wake
     from aihawk.session import Session
 
     session = Session(workspace)
     try:
+        await wake(session, click.echo)
         await run_approved(session, click.echo, key)
     finally:
         await session.close_inference()

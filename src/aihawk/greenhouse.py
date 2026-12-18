@@ -14,7 +14,20 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from aihawk.apply import CHALLENGE, DRY_RUN, FINAL_CONTROL, Browser, LocalApplication, LocalPause, Outcome, SendControl, _page, submit_and_verify, tool_text
+from aihawk.apply import (
+    CHALLENGE,
+    DRY_RUN,
+    FINAL_CONTROL,
+    NOT_SENT,
+    Browser,
+    LocalApplication,
+    LocalPause,
+    Outcome,
+    SendControl,
+    _page,
+    submit_and_verify,
+    tool_text,
+)
 
 HOSTS = frozenset({'job-boards.greenhouse.io', 'boards.greenhouse.io', 'job-boards.eu.greenhouse.io', 'boards.eu.greenhouse.io'})
 SUBMIT = '#application-form button[type="submit"]'
@@ -148,7 +161,8 @@ def plan(fields: list[dict[str, Any]], answers: dict[str, str], screening: tuple
                 made.open.append(question)
             continue
         offered = {_words(label) for _, label in question['options']}
-        if (question['kind'] == 'other' or (question['kind'] in ('text', 'radio') and len(answer) != 1)
+        # A line break typed into a one-line field is the Enter key, which can send a form.
+        if (question['kind'] == 'other' or any('\n' in value or '\r' in value for value in answer) or (question['kind'] in ('text', 'radio') and len(answer) != 1)
                 or (question['options'] and any(_words(value) not in offered for value in answer))
                 or (question['kind'] == 'text' and question.get('most') and len(answer[0]) > question['most'])):
             made.open.append(question)
@@ -249,7 +263,8 @@ async def apply(session: Browser, client: Any, model: str, local: LocalApplicati
     try:
         ready = await _fill(session, local, screening)
     except LocalPause as error:
-        return Outcome('blocked', str(error), reason='missing_info')
+        # Only submit_and_verify, below, touches the send control, so a stop here is known to have sent nothing.
+        return Outcome('blocked', str(error), reason=NOT_SENT)
     if local.trial:
         return Outcome('blocked', ready, reason=DRY_RUN)
     return await submit_and_verify(session, client, model, SendControl(SUBMIT), '', '', shot, local=local)
@@ -366,10 +381,17 @@ async def attach(session: Browser, resume: Path) -> None:
 
 async def _check(session: Browser, local: LocalApplication, made: Plan) -> None:
     """The form read again before it is sent: it holds every approved answer, the résumé, and no question that was not there before."""
-    form = await _read(session)
-    page = await _page(session)
-    if not form or page is None or CHALLENGE.search(page['text']):
-        raise LocalPause('Complete the verification challenge manually.')
+    form = page = None
+    for _ in range(TRIES):
+        form, page = await _read(session), await _page(session)
+        if form and page is not None:
+            break
+        await asyncio.sleep(PAUSE_S * 2)
+    # A challenge is the person's to answer: it always stops here, and says what the page asked.
+    if page is not None and (asked := CHALLENGE.search(page['text'])):
+        raise LocalPause(f'Complete the verification challenge manually. The page said: {asked[0]}.')
+    if not form or page is None:
+        raise LocalPause(f'The {"page" if page is None else "form"} could not be read again before sending. Submit was not clicked.')
     now = {question['id']: question for question in form['fields']}
     answered = {question['id'] for question, _ in made.entries}
     for question, answer in made.entries:

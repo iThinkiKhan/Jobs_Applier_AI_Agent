@@ -252,3 +252,31 @@ def test_posting_text_comes_from_the_public_listing() -> None:
     url = 'https://job-boards.greenhouse.io/acme/jobs/1234567'
     assert asyncio.run(greenhouse.posting_text(url, httpx.MockTransport(answer))) == 'Own the network & Wi-Fi.'
     assert asyncio.run(greenhouse.posting_text(url, httpx.MockTransport(lambda _: httpx.Response(404)))) == ''
+
+
+@pytest.mark.parametrize(('forms', 'text', 'said'), [
+    ([{'fields': []}], 'Please verify you are human', 'verify you are human'),
+    ([None] * greenhouse.TRIES, 'Apply', 'form could not be read again'),
+])
+def test_a_stop_before_sending_says_what_stopped_it(monkeypatch: pytest.MonkeyPatch, forms: list, text: str, said: str) -> None:
+    from aihawk.apply import LocalPause
+
+    left = iter(forms)
+
+    async def read(_session: object) -> object:
+        return next(left)
+
+    async def page(_session: object) -> dict[str, str]:
+        return {'url': 'u', 'text': text}
+
+    monkeypatch.setattr(greenhouse, '_read', read)
+    monkeypatch.setattr(greenhouse, '_page', page)
+    monkeypatch.setattr(greenhouse, 'PAUSE_S', 0)
+    with pytest.raises(LocalPause, match=said):
+        asyncio.run(greenhouse._check(None, None, None))
+
+
+def test_a_line_break_is_never_typed_into_a_form() -> None:
+    field = {'id': 'email', 'kind': 'text', 'label': 'Email*', 'required': True, 'options': [], 'value': '', 'most': 255}
+    assert greenhouse.plan([field], {'email': 'ada@example.com'}, ()).entries
+    assert greenhouse.plan([field], {'email': 'ada@example.com\nx'}, ()).open == [field]

@@ -63,6 +63,8 @@ MAILBOX_SIGNED_OUT = "mailbox_signed_out"
 REFUSED_BY_FORM = "refused_by_form"
 NEVER_CLICKED = "never_clicked"
 DRY_RUN = "dry_run"
+# The code filled the form itself and stopped before its send control: whatever was typed, no application went.
+NOT_SENT = "not_sent"
 FORM_NOT_LOADED = "form_not_loaded"
 BROWSER_DID_NOT_OPEN = "browser_did_not_open"
 BROWSER_NOT_READY = "browser_not_ready"
@@ -83,6 +85,7 @@ WHY_NOT_SENT = {
     BROWSER_NOT_READY: "the browser took too long to start",
     REFUSED_BY_FORM: "the form refused it",
     DRY_RUN: "it was a trial, nothing is sent",
+    NOT_SENT: "it stopped before the send button, nothing was sent",
     "other": "the form could not be filled",
     "no_credit": "your OrcaRouter credit is finished: add credit at orcarouter.ai",
     "free_calls_used": "the free calls for today are used up: add credit at orcarouter.ai",

@@ -404,7 +404,13 @@ class Store:
             row = self._db.execute("SELECT state FROM application_queue WHERE key = ? AND updated = ?", (entry.key, claim)).fetchone()
             if row is None or row['state'] not in ('running', 'armed'):
                 return state
-            if row['state'] == 'armed':
+            if state == 'not_sent':
+                # Known to have stopped before the send control: no hold is needed, and the attempt is given back.
+                state = 'paused'
+                self._db.execute("UPDATE application_queue SET attempts = MAX(attempts - 1, 0) WHERE key = ?", (entry.key,))
+                if row['state'] == 'armed':
+                    self._db.execute("UPDATE jobs SET status = 'new', note = ?, updated = ? WHERE id = ? AND status = 'unconfirmed'", (note, now, entry.item.job.id))
+            elif row['state'] == 'armed':
                 state = 'submitted' if state == 'submitted' else 'unconfirmed'
                 self._db.execute("""
                     UPDATE jobs SET status = ?, note = ?, updated = ?, sent_at = ?, final_url = ?, verdict = ?,
