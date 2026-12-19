@@ -186,6 +186,35 @@ def test_an_unapproved_question_stops_before_anything_is_entered(tmp_path: Path,
     assert armed == [] and Board.posts == []
 
 
+@pytest.mark.browser
+def test_an_open_question_is_reported_whole_with_the_choices_the_form_offers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    extra = control('question_8', 'Which shift suits you?', ('Days', 'Nights')) + '<label for="q9">Why us?*</label><textarea id="q9" maxlength="300" required></textarea>'
+    outcome, armed = run(tmp_path, monkeypatch, trial=False, extra=extra)
+    assert outcome.reason == applying.NOT_SENT, outcome.summary
+    assert [(row['id'], row['label'], row['kind'], row['options'], row['most'], row['board'], row['number']) for row in outcome.questions] == [
+        ('question_8', 'Which shift suits you?', 'list', ['Days', 'Nights'], 0, 'acme', '1234567'), ('q9', 'Why us?', 'text', [], 300, 'acme', '1234567')]
+    assert armed == [] and Board.posts == []
+
+
+@pytest.mark.browser
+def test_an_approved_choice_the_form_does_not_offer_is_asked_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr('test_greenhouse.SCREENING', (*SCREENING, Screening(('Weekends',), question='Which shift suits you?')))
+    outcome, _ = run(tmp_path, monkeypatch, trial=False, extra=control('question_8', 'Which shift suits you?', ('Days', 'Nights')))
+    assert outcome.reason == applying.NOT_SENT, outcome.summary
+    assert [(row['options'], row['misfit']) for row in outcome.questions] == [(['Days', 'Nights'], True)]
+    assert Board.posts == []
+
+
+@pytest.mark.browser
+def test_the_nearest_saved_answer_is_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ask = 'Which shift suits you?'
+    rows = [Screening((value,), question=ask, board=board) for value, board in (('Any', ''), ('Days', 'acme'), ('Nights', 'acme/1234567'), ('Late', 'acme/7654321'))]
+    monkeypatch.setattr('test_greenhouse.SCREENING', (*SCREENING, *rows))
+    outcome, _ = run(tmp_path, monkeypatch, trial=False, extra=control('question_8', ask, ('Any', 'Days', 'Nights', 'Late')))
+    assert outcome.status == 'submitted', outcome.summary
+    assert Board.posts[0]['shown'][-1] == 'Nights'
+
+
 def test_a_live_run_sends_the_resume_its_dry_run_chose(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from aihawk import application_queue as queue
     from aihawk.application_profile import Candidate
@@ -279,4 +308,4 @@ def test_a_stop_before_sending_says_what_stopped_it(monkeypatch: pytest.MonkeyPa
 def test_a_line_break_is_never_typed_into_a_form() -> None:
     field = {'id': 'email', 'kind': 'text', 'label': 'Email*', 'required': True, 'options': [], 'value': '', 'most': 255}
     assert greenhouse.plan([field], {'email': 'ada@example.com'}, ()).entries
-    assert greenhouse.plan([field], {'email': 'ada@example.com\nx'}, ()).open == [field]
+    assert greenhouse.plan([field], {'email': 'ada@example.com\nx'}, ()).open == [{**field, 'misfit': True}]

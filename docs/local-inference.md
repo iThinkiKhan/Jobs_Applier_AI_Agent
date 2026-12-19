@@ -32,13 +32,42 @@ Use `--from-results /path/to/results.json` instead of the résumé arguments to 
 
 ## On-demand U.S. search and Discord alerts
 
-The built-in Discord bot is optional. Configure its channel webhook first, then run `sh run-local-inference.sh --configure-discord-bot` to store the bot token and `sh run-local-inference.sh --discord-bot` to listen. The bot accepts commands from the application owner in the webhook's channel. Send `help` there to see the available commands.
+Use a private text channel limited to you and your bot. On the bot page in the Discord developer portal, enable Message Content Intent. In the channel, allow the bot to view messages, read history, send messages and embed links. Run the following in the project directory on the Linux host. Skip the first two commands if already configured. Enter credentials at the hidden prompts on the host.
+
+```sh
+sh run-local-inference.sh --configure-discord
+sh run-local-inference.sh --configure-discord-bot
+sh run-local-inference.sh --discord-bot
+```
+
+Use one bot process per workspace. If a service already runs the bot, restart that service after an upgrade. The bot polls only the configured webhook channel and accepts commands only from the individual application owner. It ignores messages already present at the first start and commands older than ten minutes.
+
+### Discord commands
+
+| Send in the private channel | What happens |
+| --- | --- |
+| `status` or `help` | Check the effective mode, active work and job counts, or show the commands. |
+| `search` | Search nearby and U.S. remote jobs with the existing settings. |
+| `search remote network engineer` | Require remote wording in the location and both title terms. Use up to six terms. |
+| `search local support` | Look for nearby jobs without remote wording. Omit the location keyword to cover both. |
+| `results`, `results 2` | Browse pending matches from the latest search, including 3/5 jobs, five per page. |
+| `queue`, `queue 2` | Reopen job cards, including paused applications and completed trials. |
+| `history` | Browse submissions, uncertain outcomes, skips and dry runs. |
+| `auto apply 3` | Preview up to three eligible jobs. Choose 1–5. The default is three. |
+
+The search automatically posts new matches rated 4/5 or better. Use Discord’s **Reply** on a specific card. Send `details` for a posting excerpt, `skip` to exclude that requisition from future shortlists, or `apply` to process it. In live mode, **apply can submit immediately**. A paused Greenhouse application can ask for missing answers. Reply to each question with text, a choice number or several numbers separated by commas when allowed. For numeric options, use the actual value. The last answer resumes that job. Reply `questions` on a job card to see outstanding questions again. A change of mode needs a fresh job card from `queue`.
+
+**Auto apply** uses the last completed search from the past 24 hours. Jobs must still be pending, score at least 4/5, meet the higher of $70,000 or your configured starting base floor, and have no remote-location warning. The preview can include unverified leads. Review the job titles, employers, pay and vacancy status. Reply `confirm` directly to that preview within ten minutes to process only those jobs one at a time. A replacement preview, a new search, a mode change or a restart invalidates it. Skipped or already approved jobs are left alone. There is no recurring approval. For a dry run, the bot pins the approval to trial mode even if settings change before the worker starts.
+
+**Privacy.** Job cards show the suggested résumé filename. Discord retains messages, including your replies. Answers are also saved in `saved-answers.yaml` in the private workspace. The bot reports whether each answer applies to a job, employer or matching question across employers. Pay and availability answers default to one job. Reply `forget` to the saved-answer receipt to remove that local answer, or `everywhere` to widen its use. This does not erase channel history or change a running application. Keep sensitive information out of chat. Complete unsupported fields, legal attestations, sign-in and verification on the employer site. Check the employer directly for any unconfirmed result.
+
+### Desktop search and optional webhook alerts
 
 Run `sh run-job-search.sh` on the Linux host. From Windows, set `AIHAWK_SSH_TARGET` to your SSH user and host, then run `run-job-search-on-ai-core.ps1`. Pass `-Latest` to retrieve the current report. The search uses the three approved résumés in `candidate-profile.yaml` and the configured local inference endpoint. It scores up to 30 postings per run after screening the U.S. feed and configured public boards for early- and mid-career roles. Titles explicitly marked Senior or Sr. are skipped. The report shows scores of 3/5 or higher, a résumé recommendation, vacancy verification, and pay to review. The launcher saves it in `.aihawk/reports/latest-us-it-search.md` on the Linux host.
 
 For alerts, create an incoming webhook in your chosen Discord text channel. Run `sh run-local-inference.sh --configure-discord` on the Linux host. Paste the webhook URL at the hidden prompt. In webhook-only mode, searches send new 5/5 results, including pay and vacancy status, with one alert per posting per webhook. Discord receives public posting details only. The report is saved before alerts are sent. If Discord explicitly rejects a batch, a later search can retry it. Delivery that times out or returns a server error is recorded as uncertain to prevent duplicates. [Discord webhook setup](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks)
 
-To start a search from Discord, connect the existing Hermes gateway to the private channel with its Discord bot token and restrict use to your Discord user ID. A Hermes quick command named `job-search` can run `sh ~/AIHawk/run-job-search.sh --background` on AI-Core. If Hermes runs on another host, invoke the same fixed command through an SSH key restricted to that command on AI-Core. The background command holds a search lock and writes `.aihawk/reports/latest-search.log` on AI-Core. The incoming webhook is configured separately on AI-Core. [Hermes Discord setup](https://hermesagent.com/docs/user-guide/messaging/discord) · [Hermes quick commands](https://hermesagent.com/docs/user-guide/cli#quick-commands)
+The built-in bot runs the same launcher as the desktop shortcut. The launcher takes a search lock and saves the report on the host. For a filtered command-line run use `sh run-job-search.sh --query "remote network engineer"`. The optional Hermes gateway is unnecessary for the built-in bot.
 
 ## Applied jobs and municipal sources
 

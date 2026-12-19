@@ -329,6 +329,10 @@ class Store:
         row = self._db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return self._stored(row) if row else None
 
+    def by_posting_key(self, key: str) -> Stored | None:
+        row = self._db.execute("SELECT * FROM jobs WHERE key = ? LIMIT 1", (key,)).fetchone()
+        return self._stored(row) if row else None
+
     def with_status(self, status: str) -> list[Stored]:
         """The postings in this status, the best fit by title first."""
         rows = self._db.execute("SELECT * FROM jobs WHERE status = ? ORDER BY lexical DESC, rowid", (status,)).fetchall()
@@ -362,14 +366,22 @@ class Store:
             """)
         return [Queued(self._stored(row), row['queue_key'], row['queue_state'], row['attempts'], row['resume'], row['queue_note']) for row in rows]
 
-    def queue_decide(self, key: str, approve: bool) -> bool:
+    def queue_decide(self, key: str, approve: bool, *, pending_only: bool = False, trial_only: bool = False) -> bool:
+        """A preview can take only untouched jobs. A Discord trial cannot become a live approval on restart."""
         state = 'approved' if approve else 'rejected'
         with self._db:
             cursor = self._db.execute("""
-                UPDATE application_queue SET state = ?, updated = ? WHERE key = ?
+                UPDATE application_queue SET state = ?, updated = ? WHERE key = ? AND (NOT ? OR state = 'pending')
                 AND (state IN ('pending', 'approved', 'rejected', 'dry_run') OR (state = 'paused' AND (attempts < 2 OR NOT ?)))
-                """, (state, _now(), key, approve))
-            return cursor.rowcount == 1
+                AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.key = application_queue.key AND status IN ('submitted', 'unconfirmed'))
+                """, (state, _now(), key, pending_only, approve))
+            if cursor.rowcount != 1:
+                return False
+            if approve and trial_only:
+                self._db.execute("INSERT OR REPLACE INTO state (name, value) VALUES (?, '1')", ('trial-only:' + key,))
+            else:
+                self._db.execute("DELETE FROM state WHERE name = ?", ('trial-only:' + key,))
+            return True
 
     def queue_claim(self, key: str, *, live: bool) -> str:
         claim = datetime.now(UTC).isoformat(timespec='microseconds')
@@ -377,8 +389,9 @@ class Store:
             cursor = self._db.execute("""
                 UPDATE application_queue SET state = 'running', attempts = attempts + ?, updated = ? WHERE key = ?
                 AND (state = 'approved' OR (? AND state = 'dry_run')) AND attempts < 2
+                AND (NOT ? OR NOT EXISTS (SELECT 1 FROM state WHERE name = 'trial-only:' || application_queue.key))
                 AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.key = application_queue.key AND status IN ('submitted', 'unconfirmed'))
-                """, (int(live), claim, key, live))
+                """, (int(live), claim, key, live, live))
             return claim if cursor.rowcount == 1 else ''
 
     def queue_arm(self, key: str, claim: str, resume: str = '') -> bool:

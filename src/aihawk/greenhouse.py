@@ -65,7 +65,7 @@ FIELDS = r"""(() => {
         required: needed || !!(box && box.getAttribute('aria-required') === 'true'), options: [], value: words(box)});
     } else if (el.getAttribute('role') === 'combobox') {
       const box = el.closest('.select__control');
-      found.push({id: el.id, kind: 'list', label, required: needed, options: [],
+      found.push({id: el.id, kind: 'list', label, required: needed, options: [], many: !!(box && box.querySelector('.select__value-container--is-multi')),
         value: box ? Array.from(box.querySelectorAll('.select__single-value, .select__multi-value__label')).map(words) : []});
     } else {
       found.push({id: el.id, kind: el.tagName === 'SELECT' ? 'other' : 'text', label, required: needed, options: [], value: el.value,
@@ -76,6 +76,14 @@ FIELDS = r"""(() => {
 })()"""
 
 
+class Unanswered(LocalPause):
+    """Required questions only the person can answer."""
+
+    def __init__(self, questions: list[dict[str, Any]]) -> None:
+        super().__init__(f'Needs your answer to {len(questions)}: {_named(questions)}')
+        self.questions = questions
+
+
 @dataclass(frozen=True)
 class Screening:
     """An approved answer, to one question by its exact words or to a topic this module knows how to recognise."""
@@ -83,7 +91,7 @@ class Screening:
     answer: tuple[str, ...]
     question: str = ''
     topic: str = ''
-    # The employer's board the answer is for, as its address names it; any employer when empty.
+    # The employer's board the answer is for, as its address names it, or board/number for one job of it; any employer when empty.
     board: str = ''
 
 
@@ -114,13 +122,13 @@ async def posting_text(url: str, transport: httpx.AsyncBaseTransport | None = No
     return ' '.join(html.unescape(re.sub(r'<[^>]+>', ' ', text)).split())
 
 
-def _words(text: str) -> str:
+def words(text: str) -> str:
     return ' '.join(re.findall(r'\w+', text.casefold()))
 
 
 def _sponsorship(label: str) -> bool:
     """A question whose Yes means "I need sponsorship". One asking about authorization as well can mean the opposite, and is left to the person."""
-    asked = _words(label)
+    asked = words(label)
     return bool(re.search(r'\bsponsorship\b', asked) and re.search(r'\b(?:do|will|would) you\b', asked) and re.search(r'\b(?:require|need)\b', asked)
                 and not re.search(r'\b(?:without|authori[sz]\w*|eligible|legally|not)\b', asked))
 
@@ -134,8 +142,8 @@ def approved(question: dict[str, Any], answers: dict[str, str], screening: tuple
         return (answers.get('country', COUNTRY),)
     if name == 'candidate-location':
         return (f'{answers["city"]}, {answers["state"]}, {COUNTRY}',) if answers.get('city') and answers.get('state') else ()
-    asked = _words(label)
-    exact = next((row.answer for row in screening if row.question and _words(row.question) == asked), ())
+    asked = words(label)
+    exact = next((row.answer for row in screening if row.question and words(row.question) == asked), ())
     if exact:
         return exact
     if _sponsorship(label):
@@ -160,12 +168,12 @@ def plan(fields: list[dict[str, Any]], answers: dict[str, str], screening: tuple
             if question['required']:
                 made.open.append(question)
             continue
-        offered = {_words(label) for _, label in question['options']}
+        offered = {words(label) for _, label in question['options']}
         # A line break typed into a one-line field is the Enter key, which can send a form.
         if (question['kind'] == 'other' or any('\n' in value or '\r' in value for value in answer) or (question['kind'] in ('text', 'radio') and len(answer) != 1)
-                or (question['options'] and any(_words(value) not in offered for value in answer))
+                or (question['options'] and any(words(value) not in offered for value in answer))
                 or (question['kind'] == 'text' and question.get('most') and len(answer[0]) > question['most'])):
-            made.open.append(question)
+            made.open.append({**question, 'misfit': True})
             continue
         made.entries.append((question, answer))
     return made
@@ -190,20 +198,41 @@ def _css(identity: str) -> str:
     return f'[id={json.dumps(identity)}]'
 
 
-async def _offered(session: Browser, identity: str, value: str) -> str:
-    """The option of an open list that says `value`, once it is there: some are looked up while the person types. "" when it never is."""
+async def _listed(session: Browser, identity: str) -> list[list[str]]:
+    """The options of an open list, each as its identifier and its words."""
     prefix = json.dumps(f'react-select-{identity}-option-')
     expression = f"Array.from(document.querySelectorAll('[id^=' + JSON.stringify({prefix}) + ']')).map(el => [el.id, el.innerText.replace(/\\s+/g, ' ').trim()])"
+    result = await session.call_tool('browser_evaluate', {'expression': expression})
+    try:
+        return [] if result.isError else list(json.loads(tool_text(result)))
+    except ValueError:
+        return []
+
+
+async def _choices(session: Browser, identity: str) -> list[str]:
+    """Every choice a list offers, read by opening it and choosing nothing. Empty when it shows none."""
+    found: list[list[str]] = []
+    for _ in range(TRIES):
+        await session.call_tool('browser_click', {'selector': f'.select__control:has({_css(identity)})'})
+        for _ in range(LOOKS // TRIES):
+            await asyncio.sleep(PAUSE_S)
+            before, found = found, await _listed(session, identity)
+            if found and found == before:
+                break
+        await session.call_tool('browser_press_key', {'key': 'Escape'})
+        await asyncio.sleep(PAUSE_S)
+        if found:
+            break
+    return [text for _, text in found]
+
+
+async def _offered(session: Browser, identity: str, value: str) -> str:
+    """The option of an open list that says `value`, once it is there: some are looked up while the person types. "" when it never is."""
     for _ in range(LOOKS):
         await asyncio.sleep(PAUSE_S)
-        result = await session.call_tool('browser_evaluate', {'expression': expression})
-        try:
-            options = [] if result.isError else json.loads(tool_text(result))
-        except ValueError:
-            options = []
-        for option, text in options:
+        for option, text in await _listed(session, identity):
             # A country is listed with its calling code.
-            if _words(re.sub(r'\s*\+\d+$', '', text) if identity == 'country' else text) == _words(value):
+            if words(re.sub(r'\s*\+\d+$', '', text) if identity == 'country' else text) == words(value):
                 return str(option)
     return ''
 
@@ -233,12 +262,14 @@ async def _choose(session: Browser, question: dict[str, Any], answer: tuple[str,
             if pick and trial:
                 break
         else:
+            if not pick and identity not in ('country', 'candidate-location'):
+                raise Unanswered([{**question, 'misfit': True}])
             raise LocalPause(f'{"The browser could not complete this field" if pick else "The approved answer is not offered for this question"}. {label[:140]}.')
 
 
 def _shows(question: dict[str, Any], value: str) -> bool:
     """Whether a list shows the value as chosen. A country shows as a flag and a code; it was picked by its name."""
-    return bool(question['value']) if question['id'] == 'country' else _words(value) in {_words(item) for item in question['value']}
+    return bool(question['value']) if question['id'] == 'country' else words(value) in {words(item) for item in question['value']}
 
 
 def _holds(question: dict[str, Any], answer: tuple[str, ...]) -> bool:
@@ -251,7 +282,7 @@ def _holds(question: dict[str, Any], answer: tuple[str, ...]) -> bool:
         return bool(value)
     if question['kind'] == 'text':
         return ' '.join(value.split()) == ' '.join(answer[0].split())
-    return {_words(item) for item in value} == {_words(item) for item in answer}
+    return {words(item) for item in value} == {words(item) for item in answer}
 
 
 def _named(questions: list[dict[str, Any]]) -> str:
@@ -262,12 +293,39 @@ async def apply(session: Browser, client: Any, model: str, local: LocalApplicati
     """Fill the form the browser is on and send it, or in a trial check it all and enter nothing."""
     try:
         ready = await _fill(session, local, screening)
+    except Unanswered as error:
+        try:
+            asked = await _asked(session, local, error.questions)
+        except Exception:  # noqa: BLE001  Reading the choices must not turn a form known to be unsent into an unclear one.
+            asked = ()
+        return Outcome('blocked', str(error), reason=NOT_SENT, questions=asked)
     except LocalPause as error:
         # Only submit_and_verify, below, touches the send control, so a stop here is known to have sent nothing.
         return Outcome('blocked', str(error), reason=NOT_SENT)
     if local.trial:
         return Outcome('blocked', ready, reason=DRY_RUN)
     return await submit_and_verify(session, client, model, SendControl(SUBMIT), '', '', shot, local=local)
+
+
+async def _asked(session: Browser, local: LocalApplication, questions: list[dict[str, Any]]) -> tuple[dict[str, Any], ...]:
+    """The questions as the person has to see them: whole, with every choice the form offers."""
+    board, number = _place(local.url)
+    labels = [words(question['label']) for question in questions]
+    asked = []
+    for question in questions:
+        options = [text for _, text in question['options']]
+        if question['kind'] == 'list' and question['id'] not in ('country', 'candidate-location'):
+            options = await _choices(session, question['id'])
+        asked.append({'id': question['id'], 'label': ' '.join(question['label'].split()).rstrip('* '), 'kind': question['kind'], 'options': options,
+                      'many': bool(question.get('many')), 'most': question.get('most', 0), 'misfit': bool(question.get('misfit')),
+                      'repeated': labels.count(words(question['label'])) > 1, 'board': board, 'number': number})
+    return tuple(asked)
+
+
+def _place(url: str) -> tuple[str, str]:
+    """The employer's board and the job's number, as a posting's address names them."""
+    match = re.fullmatch(r'/([\w-]+)/jobs/(\d+)/?', urlsplit(url).path)
+    return (match[1], match[2]) if match else ('', '')
 
 
 async def _fill(session: Browser, local: LocalApplication, screening: tuple[Screening, ...]) -> str:
@@ -279,14 +337,14 @@ async def _fill(session: Browser, local: LocalApplication, screening: tuple[Scre
         await asyncio.sleep(PAUSE_S)
     page = await _page(session)
     url = str((page or {}).get('url', ''))
-    number = re.search(r'\d{5,}', urlsplit(local.url).path + urlsplit(local.url).query)
-    if page is None or not serves(url) or 'error=true' in url or not number or number[0] not in url:
+    board, number = _place(local.url)
+    if page is None or not serves(url) or 'error=true' in url or not number or _place(url) != (board, number):
         raise LocalPause('This posting is closed or opened a different page.')
     if not form:
         raise LocalPause('This posting did not show a Greenhouse application form.')
     # An older board address leads to the current one on the same job.
     local.url = url
-    if local.job_title and f' {_words(local.job_title)} ' not in f' {_words(form["title"])} ':
+    if local.job_title and f' {words(local.job_title)} ' not in f' {words(form["title"])} ':
         raise LocalPause('Check the requisition manually. This form did not show the approved job title.')
     if CHALLENGE.search(page['text']):
         raise LocalPause('Complete the verification challenge manually.')
@@ -294,10 +352,11 @@ async def _fill(session: Browser, local: LocalApplication, screening: tuple[Scre
         raise LocalPause('An explicit final Submit application button on the employer’s form is required.')
     if not any(question['id'] == 'resume' for question in form['fields']):
         raise LocalPause('The recommended résumé could not be attached through this form.')
-    board = urlsplit(url).path.strip('/').split('/')[0]
-    made = plan(form['fields'], local.answers, tuple(row for row in screening if row.board in ('', board)))
+    # An answer for this job goes before one for the employer, and that before one for any employer.
+    reaches = [f'{board}/{number}', board, '']
+    made = plan(form['fields'], local.answers, tuple(sorted((row for row in screening if row.board in reaches), key=lambda row: reaches.index(row.board))))
     if made.open:
-        raise LocalPause(f'Needs your answer to {len(made.open)}: {_named(made.open)}')
+        raise Unanswered(made.open)
     # Before the application is reserved: a page that cannot take a file costs no attempt, and nothing of the person's is on it yet.
     await uploads_ready(session, url)
     if local.trial:
@@ -316,9 +375,9 @@ async def _fill(session: Browser, local: LocalApplication, screening: tuple[Scre
         elif question['kind'] == 'text':
             await _do(session, 'browser_type', question['label'], selector=_css(question['id']), text=answer[0])
         else:
-            chosen = {_words(value) for value in answer}
+            chosen = {words(value) for value in answer}
             for option, label in question['options']:
-                if _words(label) in chosen:
+                if words(label) in chosen:
                     await _do(session, 'browser_click', question['label'], selector=_css(option))
     await _check(session, local, made)
     return ''
@@ -392,14 +451,18 @@ async def _check(session: Browser, local: LocalApplication, made: Plan) -> None:
         raise LocalPause(f'Complete the verification challenge manually. The page said: {asked[0]}.')
     if not form or page is None:
         raise LocalPause(f'The {"page" if page is None else "form"} could not be read again before sending. Submit was not clicked.')
+    if (not serves(page['url']) or _place(page['url']) != _place(local.url) or len(form['buttons']) != 1
+            or not FINAL_CONTROL.fullmatch(form['buttons'][0])):
+        raise LocalPause('The posting or Submit button changed before sending.')
     now = {question['id']: question for question in form['fields']}
     answered = {question['id'] for question, _ in made.entries}
     for question, answer in made.entries:
-        if question['id'] not in now or not _holds(now[question['id']], answer):
+        current = now.get(question['id'])
+        if not current or current['label'] != question['label'] or current['kind'] != question['kind'] or not _holds(current, answer):
             raise LocalPause(f'The form did not keep the approved answer. {question["label"][:140]}.')
     shown = await _resume_box(session)
     if local.resume.name not in shown:
         raise LocalPause(f'The résumé was not attached any more before sending. The form showed: {shown[:200] or "nothing"}.')
     added = [question for question in form['fields'] if question['required'] and question['id'] not in answered and question['id'] != 'resume']
     if added:
-        raise LocalPause(f'Needs your answer to {len(added)}: {_named(added)}')
+        raise Unanswered(added)

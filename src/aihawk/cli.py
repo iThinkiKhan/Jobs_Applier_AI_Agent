@@ -26,18 +26,24 @@ from aihawk.plugins import PluginError
 @click.option("--report", type=click.Path(dir_okay=False, path_type=Path), help="Write a combined Markdown report.")
 @click.option("--validate-applications", is_flag=True, help="Dry run the browser engine with local inference against a synthetic local form.")
 @click.option("--job-search", is_flag=True, help="Run the broad U.S. search with the three approved résumés and send configured Discord alerts.")
+@click.option("--job-query", default="", help="With --job-search, restrict to local or remote and optional title words.")
 @click.option("--configure-discord", is_flag=True, help="Save an incoming Discord webhook using a hidden terminal prompt.")
 @click.option("--configure-discord-bot", "configure_bot", is_flag=True, help="Save a Discord bot token using a hidden terminal prompt.")
 @click.option("--discord-bot", is_flag=True, help="Take searches and apply or skip replies from the private Discord channel until stopped.")
 @click.option("--apply-job", metavar="KEY", help="Process one approved job from the queue, in the workspace's application mode.")
+@click.option("--trial", is_flag=True, help="Force --apply-job to run without sending.")
 @click.argument("resume", required=False, type=click.Path(exists=True, dir_okay=False, path_type=Path))
 def main(resume: Path | None, workspace: Path | None, local: bool, compare_resume: tuple[Path, ...], from_results: Path | None, report: Path | None,
          validate_applications: bool, job_search: bool, configure_discord: bool, configure_bot: bool,
-         discord_bot: bool, apply_job: str | None) -> None:
+         discord_bot: bool, apply_job: str | None, job_query: str, trial: bool) -> None:
     """Give it your resume, get the jobs that fit, select them and apply."""
     workspace = (workspace or default_home()).resolve()
     if local and not load_config(workspace).local_base_url:
         raise ConfigError(f"set local_base_url in {workspace / 'aihawk.yaml'}")
+    if trial and not apply_job:
+        raise click.UsageError('--trial requires --apply-job.')
+    if job_query and not job_search:
+        raise click.UsageError('--job-query requires --job-search.')
     if configure_bot or discord_bot or apply_job:
         others = (job_search, configure_discord, validate_applications, resume, compare_resume, from_results, report)
         if sum(map(bool, (configure_bot, discord_bot, apply_job, *others))) != 1:
@@ -53,7 +59,7 @@ def main(resume: Path | None, workspace: Path | None, local: bool, compare_resum
 
             asyncio.run(serve(workspace, Path.cwd()))
         else:
-            asyncio.run(_apply_one(workspace, apply_job or ''))
+            asyncio.run(_apply_one(workspace, apply_job or '', trial))
         return
     if job_search or configure_discord:
         if validate_applications or resume or compare_resume or from_results or (configure_discord and (job_search or report)):
@@ -68,7 +74,7 @@ def main(resume: Path | None, workspace: Path | None, local: bool, compare_resum
         else:
             from aihawk.job_search import run_search
 
-            asyncio.run(run_search(workspace, report.resolve() if report else None, click.echo))
+            asyncio.run(run_search(workspace, report.resolve() if report else None, click.echo, job_query))
         return
     if validate_applications:
         if report or resume or compare_resume or from_results:
@@ -114,14 +120,14 @@ def main(resume: Path | None, workspace: Path | None, local: bool, compare_resum
     AIHawk(workspace, resume.resolve() if resume else None).run()
 
 
-async def _apply_one(workspace: Path, key: str) -> None:
+async def _apply_one(workspace: Path, key: str, trial: bool = False) -> None:
     from aihawk.application_queue import run_approved, wake
     from aihawk.session import Session
 
     session = Session(workspace)
     try:
         await wake(session, click.echo)
-        await run_approved(session, click.echo, key)
+        await run_approved(session, click.echo, key, force_trial=trial)
     finally:
         await session.close_inference()
         session.close()

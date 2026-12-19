@@ -4,7 +4,7 @@ This fork runs AIHawk with a local model, discovers municipal IT openings, and l
 
 - **Local inference.** Use a local OpenAI-compatible endpoint to score jobs against three résumés and choose the best fit. The supplied preset uses Qwen for scoring and GLM for optional review. The local workflow needs no paid model API.
 - **Municipal discovery.** Configure GovernmentJobs, Illinois Municipal League, and Frontline/AppliTrack sources. The combined report distinguishes employer-verified vacancies from unverified leads, shows the recommended résumé, and flags unknown pay for review.
-- **Discord approvals.** Send `search` to start a search and `queue` to see pending jobs. Reply `apply` or `skip` directly to a job card. The bot accepts commands from its owner in the configured channel. In live mode an approval starts the application without a second confirmation. Dry-run mode is the default. The application queue records outcomes and pauses for sign-in, CAPTCHA, legal attestations, or answers that need your input.
+- **Discord job search and applications.** Try `search remote network engineer`, then reply `details`, `apply`, or `skip` to a job. Reply to missing Greenhouse questions directly in the channel. Use `auto apply 3` to preview a short list and reply `confirm` once to process it. Only the bot owner in the configured channel can give instructions. Dry-run mode is the default. In live mode, `apply` on a card or `confirm` on a preview can submit applications.
 
 [Set up local inference, municipal sources, and Discord](docs/local-inference.md)
 

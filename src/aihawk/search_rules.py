@@ -35,6 +35,26 @@ NOT_A_PLACE = re.compile(r"\b(?:remote|telework|telecommute|virtual|anywhere|nat
                          r"any|location|in|the|within|based|unavailable|united states(?: of america)?|usa?|u\.s\.a?\.?)(?![^\W_])|[\W\d_]+", re.IGNORECASE)
 
 
+@dataclass(frozen=True)
+class SearchRequest:
+    """A one-run title filter within the existing pay, geography and exclusion rules."""
+    scope: str = ''
+    terms: tuple[str, ...] = ()
+
+    @classmethod
+    def parse(cls, text: str) -> SearchRequest:
+        parts = text.casefold().split()
+        scope = parts.pop(0) if parts and parts[0] in ('remote', 'local') else ''
+        if len(parts) > 6 or any(not re.fullmatch(r'[\w][\w.+#/-]{0,29}', term) for term in parts):
+            raise ConfigError('Use up to six title words, for example **search remote network engineer** or **search local support**.')
+        return cls(scope, tuple(parts))
+
+    def accepts(self, job: Job) -> bool:
+        if self.scope and (self.scope == 'remote') != bool(REMOTE.search(job.location)):
+            return False
+        return all(term in job.title.casefold() for term in self.terms)
+
+
 def in_area(location: str, filters: Filters) -> bool:
     """Whether a job can be done from the searched area: in one of its towns, or remote with no other state or country named.
     Every place is allowed when the settings do not name both towns and their region."""

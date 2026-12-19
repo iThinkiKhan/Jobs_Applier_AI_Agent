@@ -467,6 +467,8 @@ class Outcome:
     reason: str = ""
     # How many turns the model took on the form.
     steps: int = 0
+    # The employer's questions that only the person can answer, as greenhouse.py describes them.
+    questions: tuple[dict[str, Any], ...] = ()
     # The fields the page's own validation refused, each with its message, when the form stayed as it was after the click for
     # that reason: the form goes back to the model once with them.
     invalid: str = ""

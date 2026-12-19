@@ -30,6 +30,9 @@ if TYPE_CHECKING:
 
 TIME_LIMIT = 420
 WAKES = 3
+# What a stopped application waits for, kept per job: the employer's questions with no approved answer.
+QUESTIONS = 'open-questions:'
+QUESTION_RUN = 'question-run:'
 VALIDATION = 'local_application_dry_run'
 FACTS_SCHEMA = {'type': 'object', 'additionalProperties': False, 'required': ['facts'],
                 'properties': {'facts': {'type': 'array', 'items': {'type': 'string'}}}}
@@ -94,11 +97,11 @@ async def wake(session: Session, say: Callable[[str], None]) -> None:
     raise ConfigError('The local model did not start. The job is still approved and nothing was sent.')
 
 
-async def run_approved(session: Session, say: Callable[[str], None], only: str = '') -> None:
+async def run_approved(session: Session, say: Callable[[str], None], only: str = '', *, force_trial: bool = False) -> None:
     """The approved jobs, one at a time; with `only`, the one job of that key."""
     if not session.config.local_base_url:
         raise ConfigError('Use the local AIHawk workspace to process this queue.')
-    live = session.config.local_application_mode == 'live' and not dry_run()
+    live = not force_trial and session.config.local_application_mode == 'live' and not dry_run()
     if live and session.store.state(VALIDATION) != _validation_key(session):
         raise ConfigError('Run --validate-applications on this workspace and local model before enabling live submissions.')
     entries = [row for row in session.store.queued() if row.state == 'approved' or (live and row.state == 'dry_run')]
@@ -124,6 +127,8 @@ async def run_approved(session: Session, say: Callable[[str], None], only: str =
 async def _process(session: Session, entry: Queued, claim: str, candidate: Candidate, live: bool, say: Callable[[str], None]) -> None:
     label, state, proof = '', 'paused', Proof()
     note = 'The application was interrupted. Review the queue before trying again.'
+    session.store.set_state(QUESTION_RUN + entry.key, claim)
+    session.store.set_state(QUESTIONS + entry.key, '')
     try:
         async with asyncio.timeout(TIME_LIMIT):
             label, outcome = await _attempt(session, entry, claim, candidate, live)
@@ -131,6 +136,8 @@ async def _process(session: Session, entry: Queued, claim: str, candidate: Candi
                 state = 'dry_run'
             elif outcome.reason == NOT_SENT:
                 state = 'not_sent'
+                if outcome.questions:
+                    session.store.set_state(QUESTIONS + entry.key, json.dumps(outcome.questions))
             elif outcome.status == 'submitted':
                 state = 'submitted'
             note, proof = outcome.summary, outcome.proof

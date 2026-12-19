@@ -34,6 +34,9 @@ if [ "${1:-}" = --background ]; then
     echo 'AIHawk started a U.S. search. New 5/5 matches will be sent to the configured Discord channel.'
     exit
 fi
+if [ "${1:-}" = --query ]; then
+    exec sh "$project/run-micro.sh" --job-search --report "$report" --job-query "$2"
+fi
 sh "$project/run-micro.sh" --job-search --report "$report"
 if [ "${1:-}" = --export ]; then
     export_report
